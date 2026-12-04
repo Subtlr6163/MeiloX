@@ -1,6 +1,6 @@
 # Multi-source architecture
 
-The host owns playback, persistence, shared UI and the independent multi-source lyric system. Installed providers own online catalog, account and service behavior. The current registry permanently contains local music; the default NetEase provider is a bundled, removable script package maintained in the separate [MeiloX-Netease-Source](https://github.com/NEORUAA/MeiloX-Netease-Source) repository. QQ is maintained in [MeiloX-QQMusic-Source](https://github.com/NEORUAA/MeiloX-QQMusic-Source).
+The host owns playback, persistence, shared UI and the independent multi-source lyric system. Installed providers own online catalog, account and service behavior. The current registry permanently contains local music; the default NetEase provider is a bundled, removable script package maintained in the separate [MeiloX-Netease-Source](https://github.com/MeiloX/MeiloX-Netease-Source) repository. QQ is maintained in [MeiloX-QQMusic-Source](https://github.com/MeiloX/MeiloX-QQMusic-Source).
 
 ```text
 Original Compose presenters
@@ -68,7 +68,7 @@ The host exposes closed file-picking/upload, WebView, QR/SMS and native SDK prim
 
 The cloud screen requests 30 raw rows for its first page and 200 for subsequent pages, advancing from the service offset rather than the deduplicated display count. Its normalized first-page cache belongs to the host and is bound to an immutable provider/version/account identity. Explicit refresh and upload/delete operations invalidate it, and retired reads cannot repopulate a newer generation.
 
-Web effects use AndroidX WebKit profiles, source-owned cookies and a fixed prompt bridge. The WebView page uses its normal network stack, redirects, third-party cookies and service workers; the host does not rewrite or block page navigation and resource loads. Plugin bridge requests remain separate from page traffic. Closing an effect flushes the persistent source profile and keeps its cookies and browsing data; an explicit source logout clears its credentials. The next process removes only stale one-shot temporary profile records. Missing multi-profile support does not fall back to the global CookieManager.
+Web effects use AndroidX WebKit profiles, source-owned cookies and a fixed prompt bridge. The WebView page uses its normal network stack, redirects, third-party cookies and service workers; the host does not rewrite or block page navigation and resource loads. Plugin bridge requests remain separate from page traffic. Closing an effect flushes the persistent source profile and keeps its cookies and browsing data; logging out, switching accounts outside that profile or uninstalling the source retires its profile. New web effects use a fresh profile. The next process removes retired profiles and stale one-shot profiles. Missing multi-profile support does not fall back to the global CookieManager.
 
 The vendor security SDK has process-global state without a verified reset API. The host serializes its work and fails closed for a second source-instance owner during the same process. Provider-private SDK storage remains namespaced. Switching that SDK to another owner requires a process restart.
 
@@ -88,7 +88,7 @@ Updates and ordinary package imports use the inspected-byte approval path. Confi
 
 `SourceUpdatePlaybackGuard` coordinates installation reservations with queue restoration and resource resolution. Current original/actual audio providers remain protected even while paused; cancellation releases pending resolution leases. Deferred updates remain available for a later startup or explicit review without a polling loop. Existing HTTPS audio handles retain their validated transport.
 
-The host-owned marketplace transport uses system DNS routing for its fixed HTTPS raw GitHub endpoints. It retains hostname/TLS validation, redirect rejection and size/digest limits. Plugin requests additionally enforce their own reviewed domain grants and DNS address policy.
+The marketplace honors Android’s proxy settings and reads files from GitHub’s raw endpoint, with the GitHub Contents API as a fallback. Both paths enforce size and digest checks. The only accepted redirect is a GitHub API repository transfer to the same operation and query on its numeric repository ID. Plugin traffic uses its own reviewed domain grants and DNS address policy.
 
 ## Playback and independent lyrics
 

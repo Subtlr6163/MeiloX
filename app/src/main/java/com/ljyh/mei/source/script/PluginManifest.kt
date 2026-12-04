@@ -48,6 +48,9 @@ data class PluginManifest(
     val discardStorageKeys: Set<String> = emptySet(),
     val concurrentReadOperations: Set<String> = emptySet(),
     val concurrentReadFeatures: Map<String, Set<String>> = emptyMap(),
+    val compatibility: String? = null,
+    val compatibilityPlatforms: Set<String>? = null,
+    internal val compatibilityUpdateId: String? = null,
 ) {
     val supported: Boolean get() = apiVersion in 1..2
     val sourceCapabilities: Set<SourceCapability> get() = capabilities.mapNotNull(CAPABILITIES::get).toSet()
@@ -55,6 +58,7 @@ data class PluginManifest(
     companion object {
         private val ID = Regex("[a-z][a-z0-9._-]{2,79}")
         private val KEY = Regex("[A-Za-z][A-Za-z0-9._-]{0,63}")
+        private val COMPATIBILITY_ID = Regex("compat\\.(lx|musicfree)\\.[a-f0-9]{40}")
         internal val CONCURRENT_READ_OPERATIONS = setOf(
             "links.resolve", "catalog.search", "catalog.track", "catalog.tracks", "album.get", "album.tracks",
             "artist.get", "artist.tracks", "artist.albums", "playlist.get", "playlist.tracks", "feed.home", "feed.discover",
@@ -164,7 +168,18 @@ data class PluginManifest(
                     }
                 })
                 require(manifest.permissions.nativeSdks.all { it in setOf("netease.transport", "netease.urs",
-                    "netease.securityHeaders", "netease.ursPuzzle", "netease.ursCaptcha", "netease.history") })
+                    "netease.securityHeaders", "netease.ursPuzzle", "netease.ursCaptcha", "netease.accountCaptcha",
+                    "netease.history", "qqmusic.qrLogin") })
+                if ("netease.accountCaptcha" in manifest.permissions.nativeSdks) {
+                    require(manifest.id == BundledSourceProvisioner.NETEASE_ID && manifest.providerId == "netease" &&
+                        "beginPhoneBinding" in manifest.features["security"].orEmpty() && "sdk.call" in manifest.permissions.effects &&
+                        "netease.securityHeaders" in manifest.permissions.nativeSdks)
+                }
+                if ("qqmusic.qrLogin" in manifest.permissions.nativeSdks) {
+                    require(manifest.id == "org.meilox.qqmusic" && manifest.providerId == "qqmusic" &&
+                        "appQrLogin" in manifest.features["login"].orEmpty() && "sdk.call" in manifest.permissions.effects &&
+                        ScriptNetworkPolicy.isHostAllowed("mu.y.qq.com", manifest.permissions.network))
+                }
                 require(manifest.permissions.effects.all { it in com.ljyh.mei.source.api.SourceHostEffect.supportedTypes && it != "source.continue" })
                 require(manifest.linkHosts.size <= 20 && manifest.linkHosts.all {
                     ScriptNetworkPolicy.isHostAllowed(it, manifest.permissions.network)
@@ -179,6 +194,24 @@ data class PluginManifest(
                 manifest.permissions.network.forEach(ScriptNetworkPolicy::validateGrant)
                 require(manifest.config.size <= 32 && manifest.config.map { it.key }.distinct().size == manifest.config.size)
                 manifest.config.forEach { require(KEY.matches(it.key) && it.label.isNotBlank() && it.label.length <= 100) }
+                if (manifest.compatibility != null) {
+                    val lx = manifest.compatibility == "lx"
+                    require(lx || manifest.compatibility == "musicfree")
+                    require(COMPATIBILITY_ID.matchEntire(manifest.id)?.groupValues?.get(1) == manifest.compatibility &&
+                        manifest.providerId == manifest.id)
+                    manifest.compatibilityUpdateId?.let {
+                        require(COMPATIBILITY_ID.matchEntire(it)?.groupValues?.get(1) == manifest.compatibility)
+                    }
+                    require(manifest.apiVersion == 2 && manifest.permissions.nativeSdks.isEmpty() &&
+                        manifest.permissions.effects.isEmpty() && !manifest.permissions.storage && manifest.linkHosts.isEmpty())
+                    manifest.permissions.network.forEach(ScriptNetworkPolicy::validateCompatibilityGrant)
+                    require(manifest.capabilities == if (lx) setOf("playback.resolve") else
+                        setOf("catalog.search", "catalog.track", "playback.resolve"))
+                    require(if (lx) manifest.compatibilityPlatforms?.let {
+                        it.isNotEmpty() && LxPlaybackCatalog.platforms.containsAll(it)
+                    } == true else manifest.compatibilityPlatforms == null)
+                } else require(manifest.compatibilityPlatforms == null && manifest.compatibilityUpdateId == null &&
+                    !COMPATIBILITY_ID.matches(manifest.id) && !COMPATIBILITY_ID.matches(manifest.providerId))
                 return manifest
             } catch (error: SourceException) { throw error
             } catch (_: Exception) { invalid() }

@@ -4,6 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.ljyh.mei.source.api.*
+import com.ljyh.mei.source.shared.accountMembership
 
 /** Validates untrusted catalog values before the UI, database, or navigation can consume them. */
 internal class ScriptContentParser(
@@ -56,6 +57,7 @@ internal class ScriptContentParser(
             }
         }, count(value, "trackCount"), optionalText(value, "description", 10_000),
         value.get("publishedAtMs")?.takeUnless { it.isJsonNull }?.asLong?.also { if (it < 0) invalid() },
+        supportsComments = optionalBoolean(value, "supportsComments") ?: false,
     )
 
     suspend fun artist(value: JsonObject): SourceArtistInfo = SourceArtistInfo(
@@ -83,7 +85,8 @@ internal class ScriptContentParser(
         if (!playlistActions.containsAll(actions)) invalid()
         return SourcePlaylist(PlaylistRef(providerId, text(value, "playlistId", 2048)), text(value, "title", 1000), artwork(value),
             optionalText(value, "creatorName", 1000).orEmpty(), count(value, "trackCount"), optionalText(value, "description", 10_000), actions,
-            optionalLong(value, "playCount"), optionalText(value, "subtitle", 1000))
+            optionalLong(value, "playCount"), optionalText(value, "subtitle", 1000),
+            supportsComments = optionalBoolean(value, "supportsComments") ?: false)
     }
 
     suspend fun item(value: JsonObject, expected: ContentType? = null): SourceItem {
@@ -189,7 +192,11 @@ internal class ScriptContentParser(
         val revision = optionalText(value, "sessionRevision", 4096).orEmpty()
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest("$version|$accountId|$revision".toByteArray())
             .joinToString("") { "%02x".format(it) }
-        return SourceAccount(SourceAccountRef(instanceId, ProviderAccountId(accountId)), text(value, "displayName", 1000), artwork(value, "avatarUrl"), digest)
+        val membership = value.accountMembership()?.let { badge ->
+            badge.copy(iconUrl = badge.iconUrl?.let { resolveOptionalArtwork(it) }?.ifBlank { null })
+        }
+        return SourceAccount(SourceAccountRef(instanceId, ProviderAccountId(accountId)), text(value, "displayName", 1000),
+            artwork(value, "avatarUrl"), digest, membership)
     }
 
     suspend fun <T> page(value: JsonObject, request: PageRequest, parse: suspend (JsonObject) -> T): SourcePage<T> {
@@ -204,11 +211,13 @@ internal class ScriptContentParser(
 
     private suspend fun artwork(value: JsonObject, key: String = "artworkUrl"): String {
         val url = optionalText(value, key, 8192).orEmpty()
-        if (url.isEmpty()) return ""
-        return try { resolveArtwork(url) } catch (error: SourceException) {
-            if (error.code in setOf(SourceErrorCode.NOT_FOUND, SourceErrorCode.NETWORK, SourceErrorCode.TIMEOUT)) ""
-            else throw error
-        }
+        return if (url.isEmpty()) "" else resolveOptionalArtwork(url)
+    }
+    private suspend fun resolveOptionalArtwork(url: String): String = try {
+        resolveArtwork(url)
+    } catch (error: SourceException) {
+        if (error.code in setOf(SourceErrorCode.NOT_FOUND, SourceErrorCode.NETWORK, SourceErrorCode.TIMEOUT)) ""
+        else throw error
     }
     private fun cursor(value: JsonObject): String? = optionalText(value, "nextCursor", 4096)?.also { if (it.isEmpty()) invalid() }
     private fun count(value: JsonObject, key: String): Int = (optionalLong(value, key) ?: 0L).also { if (it > Int.MAX_VALUE) invalid() }.toInt()

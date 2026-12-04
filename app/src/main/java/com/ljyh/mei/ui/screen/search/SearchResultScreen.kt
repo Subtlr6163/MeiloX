@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,6 +28,8 @@ import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.model.toMediaItem
 import com.ljyh.mei.data.model.toMediaMetadata
 import com.ljyh.mei.playback.queue.ListQueue
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import com.ljyh.mei.ui.component.item.rememberTrackMenuAnchorState
 import com.ljyh.mei.ui.component.player.OverlayState
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
@@ -45,7 +46,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.ljyh.mei.utils.rememberPreference
-import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
@@ -76,7 +76,7 @@ fun SearchResultScreen(
     var searchQuery by rememberSaveable(query, type, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(query)) }
     var searchActive by remember { mutableStateOf(false) }
     var overlay by remember { mutableStateOf<OverlayState>(OverlayState.None) }
-    val trackMenuAnchor = rememberGlasmioMenuAnchorState()
+    val trackMenuAnchor = rememberTrackMenuAnchorState()
     val playTracks: (List<MediaMetadata>, Int) -> Unit = { songs, index ->
         player?.playQueue(ListQueue(
             id = "SourceSearch-$providerId-$submittedQuery", title = "搜索: $submittedQuery",
@@ -91,7 +91,7 @@ fun SearchResultScreen(
         else -> ContentType.TRACK
     }
     val onTrackMore: (MediaMetadata, Rect) -> Unit = { metadata, anchor ->
-        overlay = OverlayState.TrackActionMenu(metadata, anchor, trackMenuAnchor)
+        overlay = OverlayState.TrackActionMenu(metadata, anchor, trackMenuAnchor.sourceFor(anchor))
     }
 
     LaunchedEffect(submittedQuery, providerId, selectedType) {
@@ -219,7 +219,7 @@ fun LoadingView() {
         Modifier.fillMaxWidth().padding(top = 10.dp).padding(vertical = 48.dp),
         contentAlignment = Alignment.Center,
     ) {
-        CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+        MeiloXProgressIndicator(size = 24.dp)
     }
 }
 

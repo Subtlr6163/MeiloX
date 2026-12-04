@@ -18,12 +18,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import io.github.neoruaa.glasmio.core.glasmioSafeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -33,7 +28,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.derivedStateOf
@@ -71,6 +65,7 @@ import com.ljyh.mei.data.model.melox.ShareResourceKind
 import com.ljyh.mei.data.model.toMediaItem
 import com.ljyh.mei.playback.queue.ListQueue
 import com.ljyh.mei.ui.component.AutomaticPagination
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
@@ -87,6 +82,7 @@ import com.ljyh.mei.ui.navigation.meiloxHeaderAction
 import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
 import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
 import io.github.neoruaa.glasmio.scaffold.glasmioAdaptiveContent
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.LocalGlassDimensions
@@ -115,7 +111,7 @@ fun ConversationsScreen(
     val navController = LocalNavController.current
     val currentUser = state.currentUserId
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
-    LifecycleResumeEffect(officialMessages) {
+    LifecycleResumeEffect(officialMessages, providerId) {
         viewModel.load(officialMessages, providerId)
         onPauseOrDispose {}
     }
@@ -126,8 +122,9 @@ fun ConversationsScreen(
         bottomPadding = insets.calculateBottomPadding(),
         verticalArrangement = Arrangement.spacedBy(0.dp),
         actions = {
-            val composeAction = if (!officialMessages) listOf(meiloxHeaderAction(
-                "compose", stringResource(R.string.message_start), { Screen.MessageContacts.navigate(navController) { state.providerId?.let { addQuery("providerId", Uri.encode(it)) } } },
+            val owner = state.providerId
+            val composeAction = if (!officialMessages && owner != null) listOf(meiloxHeaderAction(
+                "compose", stringResource(R.string.message_start), { Screen.MessageContacts.navigate(navController) { addQuery("providerId", Uri.encode(owner)) } },
             ) { SfIcon("person.crop.circle.badge.plus", null) }) else emptyList()
             composeAction + meiloxHeaderAction("refresh", stringResource(R.string.refresh), viewModel::refresh) {
                 SfIcon(SfSymbol.ArrowClockwise, null)
@@ -135,7 +132,7 @@ fun ConversationsScreen(
         },
     ) {
         if (state.isLoading && state.conversations.isEmpty()) {
-            item { Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+            item { Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) { MeiloXProgressIndicator() } }
         }
         state.error?.let { error ->
             item { Text(error.ifBlank { stringResource(R.string.load_failed) }, color = MaterialTheme.colorScheme.error) }
@@ -180,7 +177,7 @@ fun ConversationsScreen(
                         AutomaticPagination(state.providerId to state.nextTime, viewModel::loadMore)
                     }
                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(24.dp))
+                        MeiloXProgressIndicator(size = 24.dp)
                     }
                 }
             }
@@ -379,7 +376,7 @@ fun MessageContactsScreen(viewModel: MessageContactsViewModel = hiltViewModel(),
         if (state.isLoading && state.contacts.isEmpty()) {
             item {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    MeiloXProgressIndicator()
                 }
             }
         }
@@ -422,9 +419,10 @@ fun ConversationScreen(userId: String, viewModel: ConversationViewModel = hiltVi
     val navController = LocalNavController.current
     val playerConnection = LocalPlayerConnection.current
     val context = LocalContext.current
+    val copyContentLabel = stringResource(R.string.message_copy_content)
     val currentUser = state.currentUserId
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
-    var draft by remember { mutableStateOf("") }
+    val draft = state.draft.takeIf { state.userId == userId }.orEmpty()
     val defaultComposerHeight = LocalGlassDimensions.current.controlHeight
     var composerHeight by remember(defaultComposerHeight) { mutableStateOf(defaultComposerHeight) }
     val density = LocalDensity.current
@@ -439,7 +437,7 @@ fun ConversationScreen(userId: String, viewModel: ConversationViewModel = hiltVi
         }
     }
     LaunchedEffect(userId, providerId) { viewModel.load(userId, providerId) }
-    val send = { viewModel.send(draft) { draft = "" } }
+    val send = viewModel::send
     val participantName = remember(state.messages, currentUser) {
         state.messages.asSequence()
             .mapNotNull { message ->
@@ -485,7 +483,8 @@ fun ConversationScreen(userId: String, viewModel: ConversationViewModel = hiltVi
             title = participantName ?: stringResource(R.string.private_conversation),
             backgroundColor = pageBackground,
             topBarBlurProgress = topBarBlurProgress,
-            bottomPadding = bottomPadding,
+            bottomPadding = bottomPadding + composerHeight,
+            scrollBarState = messageListState,
             onNavigateBack = navController::navigateUp,
         ) { contentPadding ->
             LazyColumn(
@@ -497,9 +496,7 @@ fun ConversationScreen(userId: String, viewModel: ConversationViewModel = hiltVi
                     start = 16.dp,
                     top = contentPadding.calculateTopPadding() + 12.dp,
                     end = 16.dp,
-                    // Keep the list layer full-screen while preserving the page's bottom safe
-                    // area and the measured floating composer height for the final message.
-                    bottom = contentPadding.calculateBottomPadding() + composerHeight,
+                    bottom = contentPadding.calculateBottomPadding(),
                 ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -514,7 +511,7 @@ fun ConversationScreen(userId: String, viewModel: ConversationViewModel = hiltVi
                             setClipboard(
                                 context,
                                 message.payload.summary,
-                                context.getString(R.string.message_copy_content),
+                                copyContentLabel,
                             )
                         },
                     ) { openMenu ->
@@ -559,9 +556,7 @@ fun ConversationScreen(userId: String, viewModel: ConversationViewModel = hiltVi
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .glasmioAdaptiveContent()
-                .windowInsetsPadding(WindowInsets.glasmioSafeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(horizontal = 20.dp)
+                .padding(glasmioHorizontalContentPadding(PaddingValues(horizontal = 20.dp)))
                 .padding(bottom = bottomPadding + 8.dp)
                 .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -575,7 +570,7 @@ fun ConversationScreen(userId: String, viewModel: ConversationViewModel = hiltVi
             ) {
                 BasicTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = viewModel::updateDraft,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
@@ -594,7 +589,7 @@ fun ConversationScreen(userId: String, viewModel: ConversationViewModel = hiltVi
             }
             GlasmioButton(
                 onClick = send,
-                enabled = draft.isNotBlank() && !state.isSending,
+                enabled = draft.isNotBlank() && currentUser.isNotBlank() && !state.isSending,
                 emphasis = GlassEmphasis.Prominent,
                 style = GlassSurfaceStyle.Navigation,
                 backdrop = composerBackdrop,

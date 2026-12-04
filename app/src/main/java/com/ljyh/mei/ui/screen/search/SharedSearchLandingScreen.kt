@@ -1,6 +1,7 @@
 package com.ljyh.mei.ui.screen.search
 
 
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import com.ljyh.mei.ui.component.home.homeArtworkBorder
 import com.ljyh.mei.ui.component.item.FixedCardCaption
 import io.github.neoruaa.glasmio.core.swipeBackExcluded
@@ -24,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -118,6 +118,7 @@ fun SharedSearchLandingScreen(
     viewModel: SearchDiscoveryViewModel = hiltViewModel(),
     providerId: String,
     sourceAction: (@Composable () -> GlasmioHeaderAction)? = null,
+    onNavigateBack: (() -> Unit)? = null,
 ) {
     androidx.compose.runtime.LaunchedEffect(providerId) { viewModel.open(providerId) }
     val state by viewModel.state.collectAsState()
@@ -147,6 +148,7 @@ fun SharedSearchLandingScreen(
             largeTitleHorizontalPadding = 16.dp,
             verticalArrangement = Arrangement.spacedBy(16.dp),
             actions = { listOfNotNull(sourceAction?.invoke()) },
+            onNavigateBack = onNavigateBack,
         ) {
             if (history.isNotEmpty()) {
                 item(key = "search-history") {
@@ -163,6 +165,29 @@ fun SharedSearchLandingScreen(
                         onRemove = { query -> scope.launch { context.removeSearchHistory(query) } },
                         onClear = { scope.launch { context.clearSearchHistory() } },
                     )
+                }
+            }
+            val hotSearches = state.discovery?.hotSearches.orEmpty()
+            if (hotSearches.isNotEmpty()) {
+                item(key = "hot-searches") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.search_hot_queries), Modifier.padding(horizontal = 16.dp),
+                            style = IosTypography.title2, fontWeight = FontWeight.Bold, color = colors.content)
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().swipeBackExcluded(),
+                        ) {
+                            items(hotSearches, key = { it }) { query ->
+                                GlasmioButton(
+                                    onClick = {
+                                        Screen.SearchResult.navigate(navController) { addPath(Uri.encode(query)); addPath("1") }
+                                    },
+                                    style = GlassSurfaceStyle.Navigation,
+                                ) { Text(query) }
+                            }
+                        }
+                    }
                 }
             }
             item(key = "popular-title") {
@@ -182,7 +207,7 @@ fun SharedSearchLandingScreen(
                             .padding(horizontal = 16.dp, vertical = 32.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator()
+                        MeiloXProgressIndicator()
                     }
                 }
             }

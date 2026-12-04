@@ -27,6 +27,7 @@ import com.ljyh.mei.playback.queue.PlaylistQueueSource
 import com.ljyh.mei.source.api.AlbumRef
 import com.ljyh.mei.source.api.ArtistRef
 import com.ljyh.mei.source.api.ProviderIds
+import com.ljyh.mei.source.api.Track
 import com.ljyh.mei.source.api.TrackRef
 import com.ljyh.mei.source.api.TrackRefCodec
 import kotlinx.coroutines.flow.first
@@ -94,6 +95,7 @@ data class PlaybackSnapshot(
     val queueAutoplayEnabled: Boolean = false,
     val queueAutoplayStartIndex: Int? = null,
     val sourceContentContext: SourceContentQueueSnapshot? = null,
+    val fmProviderId: String? = null,
 ) {
     val isFmMode: Boolean
         get() = sourceType == SOURCE_PERSONAL_FM || queueAutoplayEnabled
@@ -118,6 +120,9 @@ data class SourceContentQueueSnapshot(
     @field:SerializedName("hasMore") val hasMore: Boolean = false,
     @field:SerializedName("knownTotalCount") val knownTotalCount: Int? = null,
     @field:SerializedName("accountFingerprint") val accountFingerprint: String = "",
+    @field:SerializedName("precedingTracks") val precedingTracks: List<Track>? = null,
+    @field:SerializedName("insertedIndices") val insertedIndices: List<Int>? = null,
+    @field:SerializedName("appendedStart") val appendedStart: Int? = null,
 )
 
 data class PlaybackItemSnapshot(
@@ -172,6 +177,7 @@ class PlaybackPersistence(
         queueAutoplayEnabled: Boolean = false,
         queueAutoplayStartEntryId: String? = null,
         sourceContentContext: SourceContentQueueSnapshot? = null,
+        fmProviderId: String? = null,
     ): PlaybackSnapshot {
         val items = cachedItems ?: buildList(player.mediaItemCount) {
             repeat(player.mediaItemCount) { index ->
@@ -194,6 +200,7 @@ class PlaybackPersistence(
             playlistSource = if (!isFmMode || preserveQueueAutoplay) playlistSource else null,
             sourceContentContext = sourceContentContext?.takeUnless { isFmMode },
             similarFmSourceIds = if (isFmMode) similarFmSourceIds else null,
+            fmProviderId = fmProviderId.takeIf { isFmMode },
             queueAutoplayEnabled = preserveQueueAutoplay,
             queueAutoplayStartIndex = queueAutoplayStartEntryId?.takeIf { preserveQueueAutoplay }?.let { id ->
                 (0 until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).queueEntryId == id }
@@ -214,6 +221,7 @@ class PlaybackPersistence(
                     previous.shuffleOrder === snapshot.shuffleOrder && previous.queueTitle == snapshot.queueTitle &&
                     previous.sourceType == snapshot.sourceType && previous.playlistSource == snapshot.playlistSource &&
                     previous.similarFmSourceIds == snapshot.similarFmSourceIds &&
+                    previous.fmProviderId == snapshot.fmProviderId &&
                     previous.queueAutoplayEnabled == snapshot.queueAutoplayEnabled &&
                     previous.queueAutoplayStartIndex == snapshot.queueAutoplayStartIndex &&
                     previous.sourceContentContext == snapshot.sourceContentContext

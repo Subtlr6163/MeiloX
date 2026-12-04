@@ -2,8 +2,14 @@ package com.ljyh.mei.source.script
 
 import com.google.gson.Gson
 import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
+import com.ljyh.mei.data.model.Lyric
 import com.ljyh.mei.source.api.*
+import com.ljyh.mei.source.lyrics.NeteaseCloudLyricClient
+import com.ljyh.mei.source.shared.OnlineSessionState
 import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -41,21 +47,34 @@ internal class ScriptMusicProvider(
     private val coreExecutor: com.ljyh.mei.source.core.SourceFeatureExecutor? = null,
     private val coreHandler: SourceHostEffectHandler = SourceHostEffectHandler.Unsupported,
     private val artworkStore: SourceArtworkStore? = null,
+    private val compatibilityTracks: CompatibilityTrackStore? = null,
+    private val commitCompatibilityTracks: ((() -> Unit) -> Unit) = { it() },
+    private val onDomainRequest: () -> Unit = {},
+    private val useBundledNetEaseSession: Boolean = false,
+    private val retireWebSession: () -> Unit = {},
 ) : MusicProvider, CatalogCapability, PlaybackCapability, LyricsCapability, ResourceValidationCapability,
     FeedCapability, TypedSearchCapability, AlbumCapability, ArtistCapability, PlaylistCapability,
     AccountCapability, LibraryCapability, LikeCapability, CollectionCapability, PlaylistEditCapability,
     SourceFeatureCapability, FeatureContribution, QualityCapability, AccountRevisionCapability, SourceLinkCapability, SourceFeatureContentCapability,
-    AccountScopedLikeCapability, AccountScopedFeatureCapability, SourceCoreEffectCapability, BatchLikeCapability, BatchCatalogCapability, CatalogIndexCapability {
+    AccountScopedLikeCapability, AccountScopedFeatureCapability, SourceCoreEffectCapability, BatchLikeCapability, BatchCatalogCapability,
+    CatalogIndexCapability, OriginalTrackPlaybackCapability {
     override val id = manifest.providerId
     override val instanceId = ProviderInstanceId("script:${manifest.id}:default")
     override val displayName = manifest.name
     override val version = "${manifest.version}+$configurationVersion"
     override val capabilities = manifest.sourceCapabilities
+    override val canSupplyFallback: Boolean = manifest.compatibility != "musicfree"
+    override val originalTrackPlaybackOnly: Boolean = manifest.compatibility == "lx"
     override val supportsBatchTrackRequests: Boolean get() = "catalog.tracks" in manifest.capabilities
     override val featureRoutes = manifest.featureRoutes
     override val features = manifest.features
     override val linkHosts = manifest.linkHosts
+    private val mutableLocalSession = if (useBundledNetEaseSession) {
+        MutableStateFlow(BundledSourceProvisioner.sessionState(configurationSnapshot, storage()))
+    } else null
+    internal val localSession = mutableLocalSession?.asStateFlow()
     private val sessionRevision = MutableStateFlow(sessionFingerprint(storage()))
+    private var accountGeneration = 0L
     private val catalog = runtime.catalogCache
     @Volatile private var catalogOwner = catalog.bind(instanceId.value, version, sessionRevision.value)
     override val accountRevision = sessionRevision.asStateFlow()
@@ -86,7 +105,33 @@ internal class ScriptMusicProvider(
             it in setOf("cookie", "sessionType", "ursAppId", "deviceId", "sDeviceId", "musicA", "csrf")
         } + ("sdkInstance" to instanceId.value) + if (verified == null) emptyMap() else mapOf("userId" to verified)
     }
-    private val network = ScriptNetworkPolicy(manifest.permissions.network, manifest.permissions.nativeSdks, ::platformConfiguration)
+    @Volatile var requestedDomain: String? = null
+        private set
+    private val network = ScriptNetworkPolicy(
+        manifest.permissions.network, manifest.permissions.nativeSdks, strictRedirects = manifest.compatibility != null,
+        configuration = ::platformConfiguration,
+        onMissingDomain = { host ->
+            if (isCurrent() && requestedDomain != host) {
+                requestedDomain = host
+                onDomainRequest()
+            }
+        },
+    )
+    private val cloudLyrics by lazy { NeteaseCloudLyricClient(network) }
+
+    internal suspend fun cloudLyric(songId: String, userId: String, revision: String?): Lyric? {
+        if (localSession?.value?.authenticated != true) return null
+        fun currentToken(): String? {
+            ensureCurrent()
+            if (status != SourceStatus.READY || sessionRevision.value != revision) return null
+            return BundledSourceProvisioner.verifiedAccountToken(storage(), userId)
+        }
+        val token = currentToken() ?: return null
+        return cloudLyrics.fetch(songId, userId, token) {
+            if (currentToken() != token) throw CancellationException("Cloud lyric account changed")
+        }
+    }
+
     private val operations = Mutex()
     private val gson = Gson()
     private val parser = ScriptContentParser(id, manifest.apiVersion, playlistEditActions, features, featureRoutes) { featureArtwork(it) }
@@ -164,20 +209,17 @@ internal class ScriptMusicProvider(
             catalog.ensureOwner(it.owner)
         }
         if (url.isNotBlank() && !SourceArtworkRegistry.isLegacy(url) && artworkStore?.owns(url) != true) {
-            try { network.validateUrl(url) }
-            catch (error: SourceException) {
-                // Optional remote artwork may reference a new CDN. Reject the image without
-                // issuing a request or discarding the source's otherwise valid catalog data.
-                if (error.code == SourceErrorCode.PLUGIN) return@validated ""
-                throw error
-            }
+            if (!canLoadArtwork(url)) return@validated ""
         }
         when {
             url.isBlank() -> ""
             SourceArtworkRegistry.isLegacy(url) -> SourceArtworkRegistry.resolve(url)
             artworkStore?.owns(url) == true -> artworkStore.acceptOwned(this, url)
             artworkStore != null -> artworkStore.register(this, url, artworkIdentity)
-            else -> network.artwork(url, artworkDirectory) { ensureArtworkCurrent(artworkIdentity) }
+            else -> try { network.artwork(url, artworkDirectory) { ensureArtworkCurrent(artworkIdentity) } }
+                catch (error: SourceException) {
+                    if (error.code == SourceErrorCode.PERMISSION_DENIED) "" else throw error
+                }
         }
     }
 
@@ -186,7 +228,15 @@ internal class ScriptMusicProvider(
         ensureCurrent()
         if (status != SourceStatus.READY || artworkAccountIdentity() != identity) throw CancellationException("Source artwork owner changed")
     }
-    internal fun validateArtworkUrl(url: String) { network.validateUrl(url) }
+    internal fun validateArtworkUrl(url: String) { network.validateCandidateUrl(url) }
+
+    private fun canLoadArtwork(url: String): Boolean = try {
+        validateArtworkUrl(url)
+        true
+    } catch (error: SourceException) {
+        if (error.code !in setOf(SourceErrorCode.PLUGIN, SourceErrorCode.PERMISSION_DENIED)) throw error
+        false
+    }
     internal suspend fun downloadArtwork(url: String, identity: String): String =
         network.artwork(url, artworkDirectory) { ensureArtworkCurrent(identity) }
 
@@ -203,25 +253,39 @@ internal class ScriptMusicProvider(
                 addProperty("feature", feature); addProperty("action", action); add("parameters", parameters.deepCopy())
             }, onSessionCommitted, readOnlyStorage)
         }
-        if (result.isJsonObject && result.asJsonObject.has("hostEffect")) result else sanitizeFeatureArtwork(result)
-
+        if (result.isJsonObject) {
+            val response = result.asJsonObject
+            if (response.has("hostEffect")) return@validated result
+            if (response.get("status") == JsonPrimitive("failed")) {
+                when (response.get("code")) {
+                    JsonPrimitive(SourceErrorCode.AUTH_REQUIRED.name) -> throw SourceException(SourceErrorCode.AUTH_REQUIRED)
+                    JsonPrimitive(SourceErrorCode.AUTH_EXPIRED.name) -> throw SourceException(SourceErrorCode.AUTH_EXPIRED)
+                }
+            }
+        }
+        sanitizeFeatureArtwork(result)
     }
 
     private suspend fun sanitizeFeatureArtwork(value: com.google.gson.JsonElement): com.google.gson.JsonElement {
         val revision = sessionRevision.value
         val imageKeys = setOf("avatarUrl", "backgroundUrl", "coverUrl", "picUrl", "artworkUrl", "avatarBadgeUrl", "imageUrl")
-        suspend fun copy(element: com.google.gson.JsonElement, depth: Int = 0): com.google.gson.JsonElement {
+        suspend fun copy(element: com.google.gson.JsonElement, depth: Int = 0, membership: Boolean = false): com.google.gson.JsonElement {
             if (depth > 64) invalid()
             if (element.isJsonArray) return com.google.gson.JsonArray().apply { element.asJsonArray.forEach { add(copy(it, depth + 1)) } }
             if (!element.isJsonObject) return element.deepCopy()
             return JsonObject().apply { element.asJsonObject.entrySet().forEach { (key, child) ->
-                if (key in imageKeys && !child.isJsonNull) {
+                val badgeIcon = membership && key == "iconUrl"
+                if (badgeIcon && (!child.isJsonPrimitive || !child.asJsonPrimitive.isString || child.asString.length > 8192)) return@forEach
+                if ((badgeIcon || key in imageKeys) && !child.isJsonNull) {
                     if (!child.isJsonPrimitive || !child.asJsonPrimitive.isString) invalid()
                     val url = child.asString
                     if (url.isBlank()) addProperty(key, "") else if (artworkStore != null) {
                         addProperty(key, featureArtwork(url))
                     } else {
-                        network.validateUrl(url)
+                        if (!canLoadArtwork(url)) {
+                            addProperty(key, "")
+                            return@forEach
+                        }
                         val handle = SourceArtworkRegistry.register("${instanceId.value}:$version:$revision", url) {
                             ensureCurrent()
                             if (sessionRevision.value != revision) throw CancellationException("Source account changed")
@@ -232,7 +296,7 @@ internal class ScriptMusicProvider(
                         }
                         addProperty(key, handle)
                     }
-                } else add(key, copy(child, depth + 1))
+                } else add(key, copy(child, depth + 1, membership = key == "membership"))
             } }
         }
         return copy(value)
@@ -272,6 +336,7 @@ internal class ScriptMusicProvider(
 
     override suspend fun search(query: String, type: ContentType, page: PageRequest): SourcePage<SourceItem> = validated {
         if (type !in searchTypes) throw SourceException(SourceErrorCode.UNSUPPORTED)
+        if (manifest.compatibility == "musicfree") return@validated searchMusicFree(query, page)
         if (manifest.apiVersion == 1) {
             val result = search(query, page)
             return@validated SourcePage<SourceItem>(result.items.map { SourceItem.TrackItem(it) }, result.hasMore, result.nextCursor)
@@ -281,6 +346,46 @@ internal class ScriptMusicProvider(
             addProperty("type", type.wireName)
         }).asJsonObject
         parsePage(result, page) { parseItem(it, type) }
+    }
+
+    private suspend fun searchMusicFree(query: String, page: PageRequest): SourcePage<SourceItem> = catalogRead { read ->
+        val store = compatibilityTracks ?: invalid()
+        val start = page.cursor?.let { cursor ->
+            val parts = cursor.split(':', limit = 2)
+            val pageNumber = parts.getOrNull(0)?.toIntOrNull()?.takeIf { it in 1..10_000 } ?: invalid()
+            val offset = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..499 } ?: invalid()
+            pageNumber to offset
+        } ?: ((page.offset / page.limit + 1).coerceAtMost(10_000) to 0)
+        val result = compatibilityCall("catalog.search", JsonObject().apply {
+            addProperty("query", query.take(1_000))
+            addProperty("page", start.first)
+            addProperty("itemOffset", start.second)
+            addProperty("limit", page.limit)
+        }).takeIf { it.isJsonObject }?.asJsonObject ?: invalid()
+        val rows = result.get("items")?.takeIf { it.isJsonArray }?.asJsonArray ?: invalid()
+        if (rows.size() > page.limit) invalid()
+        val originals = LinkedHashMap<String, CompatibilityTrackStore.Stored>()
+        val items = rows.mapNotNull { row ->
+            val item = row.takeIf { it.isJsonObject }?.asJsonObject ?: invalid()
+            val data = item.get("track")?.takeIf { it.isJsonObject }?.asJsonObject ?: invalid()
+            val media = item.get("media")?.takeIf { it.isJsonObject }?.asJsonObject ?: invalid()
+            val track = parseCatalogTrack(data)
+            val stored = CompatibilityTrackStore.Stored(track.ref.trackId, data, media)
+            if (originals.putIfAbsent(stored.trackId, stored) != null) return@mapNotNull null
+            SourceItem.TrackItem(track)
+        }
+        withContext(Dispatchers.IO) {
+            commitCompatibilityTracks { store.put(originals.values.toList()) { ensureCatalog(read) } }
+        }
+        catalog.putTracks(read.owner, items.map { it.track }) { ensureCatalog(read) }
+        val next = if (result.get("hasMore")?.asBoolean == true) {
+            val number = result.get("nextPage")?.asInt ?: invalid()
+            val offset = result.get("nextItemOffset")?.asInt ?: invalid()
+            val advances = number == start.first && offset > start.second || number == start.first + 1 && offset == 0
+            if (!advances || offset !in 0..499 || number !in 1..10_000) invalid()
+            "$number:$offset"
+        } else null
+        SourcePage(items, next != null, next)
     }
 
     override suspend fun getFeed(kind: FeedKind, categoryId: String?, page: PageRequest): SourceFeedPage = validated {
@@ -640,10 +745,16 @@ internal class ScriptMusicProvider(
     }
 
     private suspend fun fetchTrack(ref: TrackRef, read: CatalogRead): Track? {
-        val result = invoke("catalog.track", JsonObject().apply { addProperty("trackId", ref.trackId) })
+        val owner = read.owner
+        val result = if (manifest.compatibility == "musicfree") {
+            withContext(Dispatchers.IO) { compatibilityTracks?.get(ref.trackId)?.track } ?: return null
+        } else invoke("catalog.track", JsonObject().apply { addProperty("trackId", ref.trackId) })
         if (result.isJsonNull) return null
-        return parseCatalogTrack(result.asJsonObject).also {
-            if (it.ref != ref) invalid()
+        // Parsing registers the cover for the current account, so validate ownership and the track first.
+        catalog.ensureOwner(owner) { ensureCatalog(read) }
+        val value = result.asJsonObject
+        if (value.get("trackId")?.takeIf { it.isJsonPrimitive }?.asString != ref.trackId) invalid()
+        return parseCatalogTrack(value).also {
             catalog.putTracks(read.owner, listOf(it)) { ensureCatalog(read) }
         }
     }
@@ -673,11 +784,21 @@ internal class ScriptMusicProvider(
 
     override suspend fun resolve(ref: TrackRef, requestedQuality: String): AudioResource = validated {
         requireRef(ref)
-        val result = playbackResponse(ref, requestedQuality)
+        val result = if (manifest.compatibility == "musicfree") {
+            val media = withContext(Dispatchers.IO) { compatibilityTracks?.get(ref.trackId)?.media }
+                ?: throw SourceException(SourceErrorCode.NOT_FOUND)
+            val value = compatibilityCall("playback.resolve", JsonObject().apply {
+                add("media", media)
+                addProperty("quality", requestedQuality)
+            })
+            if (value.isJsonNull) throw SourceException(SourceErrorCode.UNAVAILABLE)
+            value.takeIf { it.isJsonObject }?.asJsonObject ?: invalid()
+        } else playbackResponse(ref, requestedQuality)
         val quality = result.get("quality")?.asString?.takeIf { it.isNotBlank() && it.length <= 50 } ?: invalid()
         val headers = result.getAsJsonObject("headers")?.entrySet()?.associate { it.key to it.value.asString }.orEmpty()
+        val uri = result.get("uri")?.asString ?: invalid()
         val resource = AudioResource(
-            uri = result.get("uri")?.asString ?: invalid(),
+            uri = if (manifest.compatibility == "musicfree") ScriptNetworkPolicy.compatibilityUrl(uri) else uri,
             quality = quality,
             headers = headers,
             expiresAtMs = result.get("expiresAtMs")?.takeUnless { it.isJsonNull }?.asLong,
@@ -687,8 +808,107 @@ internal class ScriptMusicProvider(
             cachePolicy = if (result.get("cachePolicy")?.asString == "NO_STORE") CachePolicy.NO_STORE else CachePolicy.ALLOW,
         )
         if (resource.expiresAtMs?.let { it <= System.currentTimeMillis() } == true || resource.contentLength?.let { it <= 0 } == true) invalid()
+        registerAudio(resource)
+    }
+
+    // Older installations only recorded wy in the manifest. Inspect the installed bytes once
+    // per provider revision to recover the actual platforms and supported quality ladders.
+    private val lxCapabilitiesLock = Mutex()
+    private var lxCapabilities: Map<String, Set<String>>? = null
+
+    private suspend fun lxPlaybackQualities(): Map<String, Set<String>> = lxCapabilitiesLock.withLock {
+        lxCapabilities ?: compatibilityCall("inspect", JsonObject()).asJsonObject.getAsJsonObject("qualities")
+            .entrySet().associate { (platform, levels) -> platform to levels.asJsonArray.map { it.asString }.toSet() }
+            .also { lxCapabilities = it }
+    }
+
+    override fun supportsOriginalTrack(ref: TrackRef): Boolean = originalTrackPlaybackOnly && when (ref.providerId) {
+        ProviderIds.NETEASE -> ref.trackId.toLongOrNull()?.let { it > 0 } == true
+        "qqmusic" -> ref.trackId.length <= 80 && ref.trackId.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+        else -> false
+    }
+
+    override suspend fun resolveOriginalTrack(
+        track: Track,
+        requestedQuality: String,
+        acceptsResource: (AudioResource) -> Boolean,
+    ): AudioResource = validated {
+        if (!supportsOriginalTrack(track.ref) || track.durationMs <= 0) throw SourceException(SourceErrorCode.UNSUPPORTED)
+        val levels = when (requestedQuality) {
+            "standard", "128k" -> listOf("128k")
+            "higher", "exhigh", "320k" -> listOf("320k", "128k")
+            "lossless", "flac" -> listOf("flac", "320k", "128k")
+            else -> listOf("flac24bit", "flac", "320k", "128k")
+        }
+        val capabilities = lxPlaybackQualities()
+        val origin = if (track.ref.providerId == ProviderIds.NETEASE) "wy" else "tx"
+        val attemptedUrls = mutableSetOf<String>()
+        var failure: SourceException? = null
+        for (platform in capabilities.keys.sortedBy { it != origin }) {
+            val qualities = levels.filter { it in capabilities.getValue(platform) }
+            if (qualities.isEmpty()) continue
+            val candidates = try {
+                LxPlaybackCatalog.candidates(track, platform)
+            } catch (error: SourceException) {
+                if (failure == null) failure = error
+                continue
+            }
+            for (candidate in candidates) {
+                for (quality in qualities) {
+                    if (platform == "kg" && candidate.getAsJsonObject("_types")?.has(quality) != true) continue
+                    try {
+                        val result = compatibilityCall("playback.resolve", JsonObject().apply {
+                            addProperty("platform", platform)
+                            addProperty("quality", quality)
+                            add("musicInfo", candidate)
+                        })
+                        val uri = result.takeIf { it.isJsonObject }?.asJsonObject?.get("uri")?.asString ?: continue
+                        val url = ScriptNetworkPolicy.compatibilityUrl(uri)
+                        if (!attemptedUrls.add(url)) continue
+                        network.validateCandidateUrl(url)
+                        val info = probeCompatibilityAudio(url, network, ::ensureCurrent) ?: continue
+                        if (!info.matches(track.durationMs)) continue
+                        val resource = AudioResource(url, info.quality, headers = mapOf("User-Agent" to LX_AUDIO_USER_AGENT),
+                            contentLength = info.length, contentId = info.contentId, mimeType = info.format.sampleMimeType,
+                            cachePolicy = CachePolicy.NO_STORE)
+                        if (acceptsResource(resource)) {
+                            return@validated registerAudio(resource, info.contentId)
+                        }
+                    } catch (error: SourceRuntimeUnavailableException) {
+                        throw error
+                    } catch (error: SourceException) {
+                        failure = ScriptNetworkPolicy.preferredCompatibilityFailure(failure, error)
+                    }
+                }
+            }
+        }
+        throw failure ?: SourceException(SourceErrorCode.UNAVAILABLE)
+    }
+
+    private suspend fun compatibilityCall(operation: String, parameters: JsonObject): com.google.gson.JsonElement =
+        withContext(Dispatchers.IO) {
+            ensureCurrent()
+            if (status == SourceStatus.NEEDS_CONFIGURATION) throw SourceException(SourceErrorCode.AUTH_REQUIRED)
+            if (status != SourceStatus.READY) throw SourceException(SourceErrorCode.UNAVAILABLE)
+            val format = manifest.compatibility ?: throw SourceException(SourceErrorCode.UNSUPPORTED)
+            val read = currentCoroutineContext()[CatalogRead]?.takeIf { it.provider === this@ScriptMusicProvider }
+            val job = currentCoroutineContext()[kotlinx.coroutines.Job]
+            val check = { job?.ensureActive(); ensureCurrent(); read?.let(::ensureCatalog); Unit }
+            val fields = manifest.config.mapTo(hashSetOf()) { it.key }
+            val variables = config().filterKeys { it in fields }
+            if (format == "lx") parameters.addProperty("scriptName", manifest.name)
+            runtime.invokeCompatibility(File(directory, manifest.entry).readText(), format, operation, parameters, variables,
+                request = { network.deferredRequest(it, check) }, ensureCurrent = check).also { check() }
+        }
+
+    private fun registerAudio(resource: AudioResource, hostContentId: String? = null): AudioResource {
         ensureCurrent()
-        try { ScriptAudioResources.register(manifest.id, resource, network, directory) }
+        val compatible = manifest.compatibility != null
+        val identified = if (compatible) resource.copy(contentId = hostContentId ?: compatibilityContentId(resource)) else resource
+        return try {
+            ScriptAudioResources.register(manifest.id, identified, network, directory,
+                isCurrent = if (compatible) ({ enabled && isCurrent() }) else null)
+        }
         catch (error: SourceException) {
             // Rejected metadata never opens a connection. Keep other source operations usable;
             // a script that actively requests an undeclared host still fails at the network bridge.
@@ -697,6 +917,21 @@ internal class ScriptMusicProvider(
             }
             throw error
         }
+    }
+
+    private fun compatibilityContentId(resource: AudioResource): String {
+        val headers = resource.headers.entries.groupBy { it.key.lowercase(Locale.ROOT) }
+        if (headers.values.any { it.size != 1 }) invalid()
+        val fields = buildList {
+            add(resource.uri)
+            headers.toSortedMap().forEach { (key, entries) ->
+                add(key)
+                add(entries.single().value)
+            }
+        }
+        val framed = fields.joinToString("") { "${it.length}:$it" }
+        return MessageDigest.getInstance("SHA-256").digest(framed.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
     }
 
     private suspend fun playbackResponse(ref: TrackRef, quality: String): JsonObject {
@@ -719,7 +954,14 @@ internal class ScriptMusicProvider(
         requireRef(ref)
         val result = invoke("lyrics.get", JsonObject().apply { addProperty("trackId", ref.trackId) })
         if (result.isJsonNull) return@validated null
-        SourceLyrics(result.asJsonObject.get("text")?.asString ?: invalid(), result.asJsonObject.get("translation")?.asString)
+        val row = result.asJsonObject
+        fun decodedQrc(field: String): String? {
+            val encoded = row.get(field)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString ?: return null
+            if (encoded.length !in 16..262144 || encoded.length % 16 != 0 || encoded.any { it.digitToIntOrNull(16) == null }) return null
+            return com.ljyh.mei.utils.encrypt.QRCUtils.decodeLyric(encoded).takeIf(String::isNotBlank)
+        }
+        SourceLyrics(row.get("text")?.asString ?: invalid(), row.get("translation")?.asString, decodedQrc("encodedQrc"),
+            row.get("romanization")?.asString ?: decodedQrc("encodedRomanization"))
     }
 
     override fun acceptsResource(resource: AudioResource): Boolean = ScriptAudioResources.isRegistered(resource.uri)
@@ -734,6 +976,7 @@ internal class ScriptMusicProvider(
         } catch (cancelled: CancellationException) { throw cancelled
         } catch (error: SourceException) {
             ensureCurrent()
+            network.reportMissingDomain(error)
             if (error.code == SourceErrorCode.AUTH_REQUIRED || error.code == SourceErrorCode.AUTH_EXPIRED) {
                 catalog.ensureOwner(owner.owner) {
                     ensureCurrent()
@@ -804,7 +1047,12 @@ internal class ScriptMusicProvider(
             else -> SourceErrorCode.MISSING_PROVIDER
         })
         val authorization = currentCoroutineContext()[com.ljyh.mei.source.core.SourceMutationAuthorization]
+        val webAuth = currentCoroutineContext()[com.ljyh.mei.source.core.CompletedWebAuthentication]?.takeIf { auth ->
+            auth.provider === this && operation == "feature.invoke" && params.get("feature") == JsonPrimitive("login") &&
+                params.get("action") == JsonPrimitive(auth.action)
+        }
         authorization?.check?.invoke()
+        webAuth?.ensureCurrent?.invoke()
         val mutationOwner = read?.owner ?: catalogOwner
         val mutation = if (operation in CATALOG_MUTATIONS) {
             catalog.beginMutation(mutationOwner) { ensureCurrent(); read?.let(::ensureCatalog) }.also {
@@ -812,6 +1060,9 @@ internal class ScriptMusicProvider(
             }
         } else null
         val readOwner = catalogOwner.takeIf { readOnlyStorage }
+        val phoneBindingCookies = currentCoroutineContext()[NeteasePhoneBindingCookies]?.takeIf {
+            localSession != null && phoneBindingTraceAction(manifest.id, operation, params) != null
+        }
         try {
             var parameters = params
             repeat(9) { segment ->
@@ -822,27 +1073,54 @@ internal class ScriptMusicProvider(
                 if (!readOnlyStorage && inputStorage != originalStorage) saveStorage(inputStorage)
                 val verifiedUserId = catalog.account(callOwner, ::ensureCurrent).second?.ref?.accountId?.value
                 val call = runtime.invoke(File(directory, manifest.entry).readText(), manifest, operation, parameters, config(), inputStorage, network,
-                    verifiedUserId = verifiedUserId, readOnlyStorage = readOnlyStorage, ensureCurrent = {
+                    verifiedUserId = verifiedUserId, readOnlyStorage = readOnlyStorage,
+                    phoneBindingCookies = phoneBindingCookies, ensureCurrent = {
                         authorization?.check?.invoke()
                         ensureCurrent()
                         catalog.ensureOwner(callOwner)
                         read?.let(::ensureCatalog)
                     })
                 ensureCurrent()
+                webAuth?.ensureCurrent?.invoke()
+                val loginAction = if (operation == "feature.invoke" && params.get("feature") == JsonPrimitive("login"))
+                    params.get("action")?.asString else null
+                if (loginAction != null && loginAction in qrLoginActions) {
+                    currentCoroutineContext().ensureActive()
+                    verifySourceQrStorage(loginAction, call.result, inputStorage, call.storage ?: inputStorage,
+                        manifest.sessionKeys, allowSessionChange = onSessionCommitted != null)
+                }
+                val logout = loginAction == "logout" && call.result == JsonPrimitive(true)
+                if (logout) retireWebSession()
                 call.storage?.let { values ->
                     if (readOnlyStorage) {
                         if (values != inputStorage) invalid()
                         return@let
                     }
                     val nextStorage = values.filterKeys { it !in manifest.discardStorageKeys }
+                    // A verified NetEase UID can change without a new MUSIC_U. Revoke existing bindings
+                    // on replacement or removal, while letting restored credentials verify for the first time.
+                    val uidChanged = localSession != null && BundledSourceProvisioner.verifiedAccountChanged(inputStorage, nextStorage)
+                    val nextGeneration = if (uidChanged) accountGeneration + 1 else accountGeneration
+                    val next = sessionFingerprint(nextStorage)?.let { if (nextGeneration == 0L) it else "$it.$nextGeneration" }
+                    val unknownAccountChanged = manifest.sessionKeys.isEmpty() && nextStorage != inputStorage &&
+                        (SourceCapability.ACCOUNT in capabilities || "login" in features ||
+                            manifest.permissions.effects.any { it == "web.page" || it == "web.auth" })
+                    val accountChanged = next != callOwner.account || unknownAccountChanged
+                    val verifiedWebLogin = webAuth != null && call.result.isJsonObject &&
+                        call.result.asJsonObject.get("authenticated") == JsonPrimitive(true)
+                    val isolatedLogin = verifiedWebLogin && BundledSourceProvisioner.isNeteaseWebLogin(id, instanceId, "login", loginAction)
+                    val changedWebCredentials = manifest.id == BundledSourceProvisioner.NETEASE_ID &&
+                        id == ProviderIds.NETEASE && BundledSourceProvisioner.webCredentialsChanged(inputStorage, nextStorage)
+                    if (!logout && (isolatedLogin || changedWebCredentials || accountChanged && !verifiedWebLogin)) {
+                        // A verified isolated login never established the new account in the persistent WebView.
+                        retireWebSession()
+                    }
                     saveStorage(nextStorage)
-                    val next = sessionFingerprint(nextStorage)
                     try {
                         if (!(call.result.isJsonObject && call.result.asJsonObject.has("hostEffect"))) onSessionCommitted?.invoke(next)
                     } finally {
                         // Durable credentials and their revision must remain in sync even if the caller was cancelled.
-                        val unknownAccountChanged = manifest.sessionKeys.isEmpty() && SourceCapability.ACCOUNT in capabilities && nextStorage != inputStorage
-                        if (next != callOwner.account || unknownAccountChanged) {
+                        if (accountChanged) {
                             val rebound = catalog.rebind(callOwner, next)
                             catalogOwner = rebound
                             val generation = 0L // A newly rebound cache owner starts at generation zero.
@@ -852,7 +1130,9 @@ internal class ScriptMusicProvider(
                             }
                             currentCoroutineContext()[InvocationOwner]?.takeIf { it.provider === this && it.owner === callOwner }?.owner = rebound
                         }
+                        accountGeneration = nextGeneration
                         sessionRevision.value = next
+                        mutableLocalSession?.value = BundledSourceProvisioner.sessionState(configurationSnapshot, nextStorage)
                     }
                 }
                 ensureCurrent()
@@ -893,29 +1173,8 @@ internal class ScriptMusicProvider(
         }
     }
 
-    private fun sessionFingerprint(values: Map<String, String>, includeVersion: Boolean = true): String? {
-        if (manifest.sessionKeys.isEmpty()) return null
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        if (includeVersion) digest.update(version.toByteArray(Charsets.UTF_8))
-        manifest.sessionKeys.sorted().forEach { key ->
-            val value = (values[key] ?: configurationSnapshot[key]).orEmpty()
-            val identity = manifest.sessionCookieNames[key]?.let { names ->
-                val cookies = linkedMapOf<String, String>()
-                value.split(';').forEach { part ->
-                    val split = part.indexOf('=')
-                    if (split > 0) cookies.putIfAbsent(part.substring(0, split).trim(), part.substring(split + 1).trim())
-                }
-                if (names.size == 1 && ';' !in value && names.none { value.trim().startsWith("$it=") }) {
-                    cookies[names.single()] = value.trim()
-                }
-                names.sorted().joinToString(";") { name -> "$name=${cookies[name].orEmpty()}" }
-            } ?: value
-            val bytes = identity.toByteArray(Charsets.UTF_8)
-            digest.update(key.toByteArray(Charsets.UTF_8)); digest.update(0)
-            digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array()); digest.update(bytes)
-        }
-        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest())
-    }
+    private fun sessionFingerprint(values: Map<String, String>, includeVersion: Boolean = true): String? =
+        manifest.sessionFingerprint(values, configurationSnapshot, version.takeIf { includeVersion }, useBundledNetEaseSession)
 
     private fun ensureCurrent() {
         if (!enabled || !isCurrent()) {
@@ -967,6 +1226,34 @@ internal class ScriptMusicProvider(
         val CATALOG_MUTATIONS = setOf("track.like", "collection.save", "playlist.create", "playlist.update", "playlist.delete",
             "playlist.addTracks", "playlist.removeTracks", "playlist.reorderTracks")
     }
+}
+
+internal fun PluginManifest.sessionFingerprint(values: Map<String, String>, configuration: Map<String, String>,
+    version: String?, bundledNetEase: Boolean): String? {
+    if (sessionKeys.isEmpty()) return null
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    if (version != null) digest.update(version.toByteArray(Charsets.UTF_8))
+    sessionKeys.sorted().forEach { key ->
+        val value = (values[key] ?: configuration[key]).orEmpty()
+        val identity = sessionCookieNames[key]?.let { names ->
+            val cookies = linkedMapOf<String, String>()
+            value.split(';').forEach { part ->
+                val split = part.indexOf('=')
+                if (split > 0) cookies.putIfAbsent(part.substring(0, split).trim(), part.substring(split + 1).trim())
+            }
+            if (names.size == 1 && ';' !in value && names.none { value.trim().startsWith("$it=") }) {
+                cookies[names.single()] = value.trim()
+            }
+            names.sorted().joinToString(";") { name -> "$name=${cookies[name].orEmpty()}" }
+        } ?: if (bundledNetEase && key == "sessionType") {
+            // The bundled source restores a missing type as Web on its first account read.
+            BundledSourceProvisioner.authenticatedSessionKind(value).name.lowercase()
+        } else value
+        val bytes = identity.toByteArray(Charsets.UTF_8)
+        digest.update(key.toByteArray(Charsets.UTF_8)); digest.update(0)
+        digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array()); digest.update(bytes)
+    }
+    return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest())
 }
 
 /** Queue admission and execution share one bounded operation deadline. */

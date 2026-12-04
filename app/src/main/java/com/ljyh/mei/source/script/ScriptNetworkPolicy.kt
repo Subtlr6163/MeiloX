@@ -34,11 +34,20 @@ import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+private object DeferDomainNotice
+
+internal const val SCRIPT_HEADER_LIMIT_BYTES = 16_384
+
+internal fun Request.Builder.deferDomainNotice(): Request.Builder =
+    tag(DeferDomainNotice::class.java, DeferDomainNotice)
+
 /** The only network path exposed to scripts and their audio resources. */
 class ScriptNetworkPolicy(
     private val domains: List<String>,
     private val nativeSdks: Set<String> = emptySet(),
     private val configuration: () -> Map<String, String> = { emptyMap() },
+    private val strictRedirects: Boolean = false,
+    private val onMissingDomain: ((String) -> Unit)? = null,
 ) {
     init { domains.forEach(::validateGrant) }
 
@@ -53,6 +62,10 @@ class ScriptNetworkPolicy(
         maxRequests = AUDIO_CONCURRENCY
         maxRequestsPerHost = AUDIO_CONCURRENCY
     }
+    private data class InitialHost(val value: String)
+    private class MissingDomain(val host: String, val redirect: Boolean = false) :
+        SourceException(SourceErrorCode.PERMISSION_DENIED, "Source domain needs approval")
+
     val client: OkHttpClient = OkHttpClient.Builder()
         .dispatcher(Dispatcher().apply {
             maxRequests = API_CONCURRENCY
@@ -60,21 +73,59 @@ class ScriptNetworkPolicy(
         })
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS).callTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true).followSslRedirects(true).retryOnConnectionFailure(false)
+        .followRedirects(true).followSslRedirects(!strictRedirects).retryOnConnectionFailure(false)
         .proxy(java.net.Proxy.NO_PROXY)
         .dns(Dns { host ->
+            if (strictRedirects) validateHost(host)
             Dns.SYSTEM.lookup(host).also(::validateResolvedAddresses)
         })
         .addInterceptor { chain ->
-            validateUrl(chain.request().url.toString())
-            chain.proceed(chain.request())
+            val request = chain.request()
+            try {
+                validateTransportUrl(request.url.toString(), requireGrantedHost = true)
+                chain.proceed(if (strictRedirects) request.newBuilder().tag(InitialHost::class.java, InitialHost(request.url.host)).build() else request)
+            } catch (error: MissingDomain) {
+                if (request.tag(DeferDomainNotice::class.java) == null) reportMissingDomain(error)
+                throw error
+            }
+        }.apply {
+            if (strictRedirects) addNetworkInterceptor { chain ->
+                val request = chain.request()
+                validateTransportUrl(request.url.toString(), requireGrantedHost = true)
+                val outgoing = if (request.tag(InitialHost::class.java)?.value != request.url.host) {
+                    if (request.method !in setOf("GET", "HEAD")) denied()
+                    val redirect = request.newBuilder()
+                    // Only transport headers belong to a cross-host redirect.
+                    request.headers.names().filterNot { it.lowercase() in REDIRECT_HEADERS }.forEach(redirect::removeHeader)
+                    redirect.build()
+                } else request
+                secureCompatibilityRedirect(chain.proceed(outgoing))
+            }
         }.build()
+
+    internal fun secureCompatibilityRedirect(response: Response): Response {
+        if (!response.isRedirect || response.request.method !in setOf("GET", "HEAD")) return response
+        val location = response.header("Location") ?: return response
+        val target = response.request.url.resolve(location) ?: return response
+        // Some media services advertise HTTP on redirects even when their CDN supports TLS.
+        val secure = compatibilityUrl(target.toString())
+        try {
+            validateCompatibilityRedirectTarget(secure)
+        } catch (error: SourceException) {
+            response.close()
+            throw error
+        }
+        return if (target.scheme == "http") response.newBuilder().header("Location", secure).build() else response
+    }
 
     // Wrappers share the owning policy's connection pool, but contain no account or request state.
     // Keeping the base identity also makes replacement clients take effect immediately.
     private var derivedClients: DerivedClients? = null
     private data class DerivedClients(val base: OkHttpClient, val artwork: OkHttpClient,
-        val audio: OkHttpClient, val sdk: OkHttpClient)
+        val audio: OkHttpClient, val sdk: OkHttpClient) {
+        // The explicit flow cookies are matched against the initial URL before dispatch.
+        val phoneBinding = sdk.newBuilder().followRedirects(false).build()
+    }
     private class SdkCall(val interceptor: Interceptor, val ensureCurrent: () -> Unit)
     private class NetworkCancellation(val cancellation: CancellationException) : IOException("Source request cancelled")
 
@@ -87,13 +138,13 @@ class ScriptNetworkPolicy(
             audio = base.newBuilder().dispatcher(audioDispatcher).callTimeout(0, TimeUnit.MILLISECONDS).build(),
             sdk = base.newBuilder().addInterceptor { chain ->
                 val request = chain.request().tag(SdkCall::class.java) ?: denied()
-                sdkGuard {
+                guardExchange {
                     request.ensureCurrent()
                     request.interceptor.intercept(chain)
                 }
             }.addInterceptor { chain ->
                 val request = chain.request().tag(SdkCall::class.java) ?: denied()
-                sdkGuard {
+                guardExchange {
                     request.ensureCurrent()
                     validateUrl(chain.request().url.toString())
                     if ((chain.request().body?.contentLength() ?: 0) > MAX_REQUEST_BYTES) denied()
@@ -115,7 +166,18 @@ class ScriptNetworkPolicy(
 
     internal val audioClient: OkHttpClient get() = transports().audio
 
-    fun validateUrl(value: String): HttpUrl = validateTransportUrl(value, requireGrantedHost = true)
+    fun validateUrl(value: String): HttpUrl = try { validateTransportUrl(value, requireGrantedHost = true) }
+    catch (error: MissingDomain) { reportMissingDomain(error); throw error }
+
+    internal fun reportMissingDomain(error: SourceException) {
+        if (error is MissingDomain) onMissingDomain?.invoke(error.host)
+    }
+
+    internal fun validateCandidateUrl(value: String): HttpUrl = validateTransportUrl(value, requireGrantedHost = true)
+
+    internal fun validateCompatibilityRedirectTarget(value: String): HttpUrl = try {
+        validateTransportUrl(value, requireGrantedHost = true)
+    } catch (error: MissingDomain) { throw MissingDomain(error.host, redirect = true) }
 
     /** Redirect targets may move to the canonical host selected by the service. */
     internal fun validateRedirectUrl(value: String): HttpUrl = validateTransportUrl(value, requireGrantedHost = false)
@@ -132,16 +194,16 @@ class ScriptNetworkPolicy(
     }
 
     fun validateHeaders(headers: Map<String, String>) {
-        if (headers.size > 32 || headers.entries.sumOf { it.key.length + it.value.length } > 16_384) denied()
+        if (headers.size > 32 || headers.entries.sumOf { it.key.length + it.value.length } > SCRIPT_HEADER_LIMIT_BYTES) denied()
         headers.forEach { (key, value) ->
-            if (!Regex("[A-Za-z0-9!#$%&'*+.^_`|~-]+").matches(key) || value.any { it == '\r' || it == '\n' || it == '\u0000' } ||
+            if (!Regex("[A-Za-z0-9!#$%&'*+.^_`|~-]+").matches(key) || value.any { it != '\t' && it !in ' '..'~' } ||
                 key.lowercase() in setOf("host", "connection", "content-length", "transfer-encoding", "proxy-authorization", "proxy-connection")) denied()
         }
     }
 
     suspend fun artwork(url: String, directory: java.io.File, ensureCurrent: () -> Unit = {}): String = networkDeadline(ensureCurrent) {
         ensureCurrent()
-        val checked = validateUrl(url)
+        val checked = validateCandidateUrl(url)
         val file = artworkFile(url, directory)
         withContext(Dispatchers.IO) {
             fun cached(): String? {
@@ -154,7 +216,8 @@ class ScriptNetworkPolicy(
             cached()?.let { return@withContext it }
             artworkConcurrency.withPermit {
                 cached()?.let { return@withPermit it }
-                exchange(transports().artwork.newCall(Request.Builder().url(checked).build()), ensureCurrent) { response, guard ->
+                val request = Request.Builder().url(checked).tag(DeferDomainNotice::class.java, DeferDomainNotice).build()
+                exchange(transports().artwork.newCall(request), ensureCurrent) { response, guard ->
                     cacheArtwork(response, file, guard)
                 }
             }
@@ -201,14 +264,38 @@ class ScriptNetworkPolicy(
         return artworkUri(file)
     }
 
-    suspend fun request(request: JsonObject, ensureCurrent: () -> Unit = {}): JsonObject = networkDeadline(ensureCurrent) {
-        apiConcurrency.withPermit { performRequest(request, ensureCurrent) }
+    suspend fun request(request: JsonObject, ensureCurrent: () -> Unit = {}): JsonObject =
+        request(request, ensureCurrent, phoneBindingCookies = null)
+
+    internal suspend fun request(
+        request: JsonObject,
+        ensureCurrent: () -> Unit,
+        phoneBindingCookies: NeteasePhoneBindingCookies?,
+    ): JsonObject = try {
+        deferredRequest(request, ensureCurrent, phoneBindingCookies)
+    } catch (error: MissingDomain) { reportMissingDomain(error); throw error }
+
+    /** Alternative API routes can recover; publish a denied host only if the whole operation fails. */
+    internal suspend fun deferredRequest(request: JsonObject, ensureCurrent: () -> Unit): JsonObject =
+        deferredRequest(request, ensureCurrent, phoneBindingCookies = null)
+
+    private suspend fun deferredRequest(
+        request: JsonObject,
+        ensureCurrent: () -> Unit,
+        phoneBindingCookies: NeteasePhoneBindingCookies?,
+    ): JsonObject = networkDeadline(ensureCurrent) {
+        apiConcurrency.withPermit { performRequest(request, ensureCurrent, phoneBindingCookies) }
     }
 
-    private suspend fun performRequest(request: JsonObject, ensureCurrent: () -> Unit): JsonObject {
+    private suspend fun performRequest(
+        request: JsonObject,
+        ensureCurrent: () -> Unit,
+        phoneBindingCookies: NeteasePhoneBindingCookies?,
+    ): JsonObject {
         ensureCurrent()
         val responseEncoding = responseEncoding(request)
-        val url = validateUrl(request.get("url")?.asString ?: denied())
+        val rawUrl = request.get("url")?.asString ?: denied()
+        val url = validateTransportUrl(if (strictRedirects) compatibilityUrl(rawUrl) else rawUrl, requireGrantedHost = true)
         val method = request.get("method")?.asString?.uppercase() ?: "GET"
         if (method !in setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")) denied()
         val headers = request.getAsJsonObject("headers")?.entrySet()?.associate { it.key to it.value.asString }.orEmpty()
@@ -221,11 +308,14 @@ class ScriptNetworkPolicy(
             else value.toByteArray(Charsets.UTF_8)
         }
         if ((body?.size ?: 0) > MAX_REQUEST_BYTES || method in setOf("GET", "HEAD") && body != null) denied()
-        val builder = Request.Builder().url(url)
+        val builder = Request.Builder().url(url).deferDomainNotice()
         headers.forEach(builder::header)
         val requestBody = if (method in setOf("POST", "PUT", "PATCH")) (body ?: byteArrayOf()).toRequestBody() else body?.toRequestBody()
         builder.method(method, requestBody)
         val sdkName = request.get("sdk")?.takeUnless { it.isJsonNull }?.asString
+        val cookieScope = phoneBindingCookies?.takeIf {
+            sdkName == "netease.transport" && phoneBindingHttpRoute(url, method) != null
+        }
         val requestClient = if (sdkName == null) client else {
             if (sdkName !in nativeSdks) denied()
             val arguments = request.getAsJsonObject("sdkConfig")?.entrySet()?.associate {
@@ -236,9 +326,23 @@ class ScriptNetworkPolicy(
                 arguments.values.any { '\u0000' in it }) denied()
             val codec = ScriptPlatformSdk.interceptor(sdkName, configuration().toMap(), arguments.toMap())
             builder.tag(SdkCall::class.java, SdkCall(codec, ensureCurrent))
-            transports().sdk
+            transports().let { if (cookieScope == null) it.sdk else it.phoneBinding }
         }
-        return exchange(requestClient.newCall(builder.build()), ensureCurrent) { response, _ -> responsePayload(response, responseEncoding) }
+        val original = builder.build()
+        val (outgoing, sent) = cookieScope?.attach(original) ?: (original to 0)
+        return exchange(requestClient.newCall(outgoing), ensureCurrent) { response, guard ->
+            responsePayload(response, responseEncoding).apply {
+                if (sdkName == null && method in setOf("GET", "HEAD") && request.get("includeFinalUrl")?.asBoolean == true) {
+                    val finalUrl = validateTransportUrl(response.request.url.toString(), requireGrantedHost = true)
+                    addProperty("finalUrl", finalUrl.toString())
+                }
+                if (cookieScope != null) {
+                    guard()
+                    addProperty("flowCookiesSent", sent)
+                    addProperty("flowCookiesSaved", cookieScope.save(response.request.url, response.headers))
+                }
+            }
+        }
     }
 
     /** The deadline includes admission, OkHttp dispatch, SDK work and consuming the body. */
@@ -283,13 +387,14 @@ class ScriptNetworkPolicy(
 
     internal fun responsePayload(response: Response, encoding: String): JsonObject = transport {
         if (encoding !in setOf("utf8", "base64")) denied()
-        val responseBody = response.body
+        val responseBody = response.body.takeUnless { response.request.method == "HEAD" }
         if (responseBody != null && responseBody.contentLength() > MAX_RESPONSE_BYTES) throw SourceResponseSizeException()
         val source = responseBody?.source()
         if (source != null && source.request(MAX_RESPONSE_BYTES + 1L)) throw SourceResponseSizeException()
         val bytes = source?.readByteArray() ?: byteArrayOf()
         JsonObject().apply {
             addProperty("status", response.code)
+            addProperty("statusText", response.message)
             // Cookies from one response are not installed in a shared cookie jar.
             add("headers", JsonObject().apply { response.headers.names().forEach { name -> addProperty(name, response.header(name)) } })
             add("setCookies", com.google.gson.JsonArray().apply { response.headers.values("Set-Cookie").forEach(::add) })
@@ -310,16 +415,45 @@ class ScriptNetworkPolicy(
     }
 
     /** OkHttp dispatchers accept IO failures; unchecked codec/guard failures must return to the caller. */
-    private inline fun <T> sdkGuard(block: () -> T): T = try { block()
+    internal fun <T> guardExchange(block: () -> T): T = try { block()
     } catch (cancelled: CancellationException) { throw NetworkCancellation(cancelled)
     } catch (error: IOException) { throw error
     } catch (_: Exception) { throw SourceException(SourceErrorCode.INVALID_RESPONSE) }
 
     private fun validateHost(host: String) {
-        if (!isHostAllowed(host, domains)) denied()
+        if (isHostAllowed(host, domains)) return
+        validateDomain(host)
+        if (strictRedirects && onMissingDomain != null) throw MissingDomain(host)
+        denied()
     }
 
     companion object {
+        /** A server reached through an approved route can identify the next host needed for that route. */
+        internal fun preferredCompatibilityFailure(previous: SourceException?, next: SourceException): SourceException {
+            fun priority(error: SourceException): Int = when {
+                error is MissingDomain && error.redirect -> 3
+                error is MissingDomain -> 2
+                error.code == SourceErrorCode.PERMISSION_DENIED -> 1
+                else -> 0
+            }
+            return if (previous == null || priority(next) > priority(previous)) next else previous
+        }
+
+        private const val NETEASE_MEDIA_GRANT = "*.music.126.net"
+
+        internal fun suggestedCompatibilityGrant(host: String): String =
+            if (host.endsWith(NETEASE_MEDIA_GRANT.substring(1))) NETEASE_MEDIA_GRANT else host
+
+        internal fun validateCompatibilityGrant(grant: String) {
+            if (grant != NETEASE_MEDIA_GRANT) validateDomain(grant)
+        }
+
+        internal fun compatibilityUrl(value: String): String {
+            if (!value.startsWith("http://", ignoreCase = true)) return value
+            val url = value.toHttpUrlOrNull() ?: return value
+            return if (url.port == 80) url.newBuilder().scheme("https").port(443).build().toString() else value
+        }
+
         /** System DNS may return a local proxy's synthetic address; TLS still authenticates the declared hostname. */
         internal fun validateResolvedAddresses(addresses: List<InetAddress>) {
             if (addresses.isEmpty() || addresses.any { address ->
@@ -338,6 +472,7 @@ class ScriptNetworkPolicy(
         internal fun artworkUri(file: java.io.File): String = java.net.URI("file", "", file.absolutePath, null).toASCIIString()
 
         const val MAX_REQUEST_BYTES = 256 * 1024
+        private val REDIRECT_HEADERS = setOf("host", "connection", "range", "accept", "accept-encoding", "user-agent")
         const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
         internal const val MAX_ARTWORK_CACHE_BYTES = 128L * 1024 * 1024
         private const val MAX_ARTWORK_CACHE_FILES = 2048

@@ -34,9 +34,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -65,6 +67,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -74,6 +77,8 @@ import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.modifier.modifierLocalConsumer
+import androidx.compose.ui.modifier.modifierLocalProvider
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -543,9 +548,28 @@ fun Modifier.navigationLensSourceBackground(
     opticalCenter: (() -> Offset)? = null,
     pressGlow: (() -> GlassPressHighlight?)? = null,
     pressGlowBounds: ((Size) -> Rect)? = null,
+): Modifier = navigationLensSourceBackground(
+    backdrop, shape, containerColor, isDark, appearance, pressProgressState, innerShadows,
+    pressOverlay, opticalCenter,
+    sampledPressHighlight = pressGlow?.let { read ->
+        { size -> read()?.let { SampledPressHighlight(it, pressGlowBounds?.invoke(size) ?: Rect(Offset.Zero, size)) } }
+    },
+)
+
+internal fun Modifier.navigationLensSourceBackground(
+    backdrop: Backdrop,
+    shape: () -> Shape,
+    containerColor: Color,
+    isDark: Boolean,
+    appearance: GlassAppearance,
+    pressProgressState: androidx.compose.runtime.State<Float>,
+    innerShadows: NavigationInnerShadowRenderer?,
+    pressOverlay: (DrawScope.() -> Unit)?,
+    opticalCenter: (() -> Offset)?,
+    sampledPressHighlight: ((Size) -> SampledPressHighlight?)?,
 ): Modifier {
-    val recipe = NavigationMaterialRecipe.resolve(isDark, null)
-    val sampledPressRenderer = if (isRuntimeShaderSupported() && Build.VERSION.SDK_INT < 36 && pressGlow != null) PressHighlightRenderer() else null
+    val recipe = NavigationMaterialRecipe.resolve(isDark, null, glassDiffusion = appearance.resolvedGlassDiffusion)
+    val sampledPressRenderer = if (isRuntimeShaderSupported() && Build.VERSION.SDK_INT < 36 && sampledPressHighlight != null) PressHighlightRenderer() else null
     return navigationLensSourceDropShadow(shape).drawBackdrop(
     backdrop = backdrop,
     shape = shape,
@@ -575,12 +599,14 @@ fun Modifier.navigationLensSourceBackground(
             } ?: coating.asComposeRenderEffect()
         } else if (innerShadows == null && !isDark && appearance.usesBackdrop) liftNavigationShadows()
         if (isRuntimeShaderSupported() && sampledPressRenderer != null) {
-            val glow = pressGlow?.invoke()
-            if (glow != null && glow.glowProgress > 0f) {
-                val bounds = (pressGlowBounds?.invoke(size) ?: Rect(Offset.Zero, size)).translate(Offset(padding, padding))
+            val sample = sampledPressHighlight?.invoke(size)
+            val glow = sample?.highlight
+            if (sample != null && glow != null && glow.glowProgress > 0f) {
+                val bounds = sample.bounds.translate(Offset(padding, padding))
                 val light = sampledPressRenderer.effect(glow.glowProgress,
                     bounds.topLeft + Offset(bounds.width * glow.position.x, bounds.height * glow.position.y),
-                    bounds, density, isDark, null, false, glow.dissipationProgress)
+                    bounds, density, isDark, null, false, glow.dissipationProgress,
+                    boundsHighlight = sample.boundsHighlight, roundBounds = sample.roundBounds)
                 renderEffect = renderEffect?.let {
                     RenderEffect.createChainEffect(light, it.asAndroidRenderEffect()).asComposeRenderEffect()
                 } ?: light.asComposeRenderEffect()
@@ -735,9 +761,13 @@ internal fun Modifier.navigationGlassBackgroundResolved(
     glassFractionProvider: (() -> Float)? = null,
     overlayColorProvider: (() -> Color)? = null,
 ): Modifier {
+    val diffusion = appearance.resolvedGlassDiffusion
     val nativeRecipe = if (isRuntimeShaderSupported() && navigationMaterial && innerShadows != null && surfaceOverlay == null &&
         sampleBackdrop && appearance.usesBackdrop) {
-        NavigationMaterialRecipe.resolve(darkFraction, material, prominentTint, materialTint, containerAlphaMultiplier)
+        NavigationMaterialRecipe.resolve(
+            darkFraction, material, prominentTint, materialTint, containerAlphaMultiplier,
+            glassDiffusion = diffusion,
+        )
     } else null
     val completeNativeMaterial = nativeRecipe != null
     val decoupleExteriorShadow = completeNativeMaterial && dropShadow == null && !nativeRecipe.hasTintMatrix()
@@ -853,9 +883,13 @@ internal fun Modifier.navigationGlassBackgroundResolved(
                         field = nativeField,
                         completion = completion,
                         darkFraction = darkFraction,
+                        glassDiffusion = diffusion,
                     )
                 } else {
-                    val frost = if (blurRadius.value.isFinite()) blurRadius.toPx() else geometry.blurRadius * density
+                    val baseFrost = if (blurRadius.value.isFinite()) blurRadius.toPx() else geometry.blurRadius * density
+                    val frost = if (material == NavigationGlassMaterial.Clear && !blurRadius.value.isFinite()) {
+                        clearGlassDiffusionBlurRadius(baseFrost, diffusion)
+                    } else baseFrost
                     val explicitOptics: io.github.neoruaa.glasmio.glass.render.BackdropEffectScope.() -> Unit = {
                         if (nativeRecipe == null && !preserveBackdropColors) vibrancy()
                         blur(frost)
@@ -901,6 +935,7 @@ internal fun Modifier.navigationGlassBackgroundResolved(
                             bounds, if (fullResolution) requireNotNull(storage).sourceDensity.density else density, isDark, prominentTint,
                             material == NavigationGlassMaterial.Clear, press.dissipationProgress,
                             boundsHighlight = source.boundsHighlight,
+                            roundBounds = source.roundBounds,
                         )
                         renderEffect = renderEffect?.let {
                             RenderEffect.createChainEffect(light, it.asAndroidRenderEffect()).asComposeRenderEffect()
@@ -1097,6 +1132,7 @@ fun GlassSurface(
                     .takeIf { emphasis == GlassEmphasis.Prominent },
                 materialTint = navigationSurfaceColor.takeIf { emphasis == GlassEmphasis.Regular },
                 alphaMultiplier = navigationSurfaceAlphaMultiplier,
+                glassDiffusion = appearance.resolvedGlassDiffusion,
             )
         } else null
     }
@@ -1118,7 +1154,7 @@ fun GlassSurface(
         }
     }
     val shapeProvider = remember(shape) { { shape } }
-    val dragScaleLayerBlock: GraphicsLayerScope.() -> Unit = remember(interactiveHighlight, toolbarMember, onClick != null, nativeNavigationFlex) {
+    val pressTransform: GraphicsLayerScope.() -> Unit = remember(interactiveHighlight, toolbarMember, onClick != null, nativeNavigationFlex) {
         {
             if (toolbarMember != null) toolbarMember.applyPressTransform(this) else applyGlassDragScale(
                 pressProgress = interactiveHighlight.pressProgress,
@@ -1126,6 +1162,11 @@ fun GlassSurface(
                 nativeButtonLift = onClick != null,
                 allowPressOvershoot = nativeNavigationFlex,
             )
+        }
+    }
+    val dragScaleLayerBlock: GraphicsLayerScope.() -> Unit = remember(pressTransform, interactiveHighlight) {
+        {
+            pressTransform()
             currentVisualBoundsChanged.value?.invoke(
                 Rect(
                     size.width * (1f - scaleX) / 2f + translationX,
@@ -1283,8 +1324,10 @@ fun GlassSurface(
             }
         }
     }
+    var menuAnchor by remember { mutableStateOf<GlasmioMenuAnchorState?>(null) }
+    val anchorGeometry = rememberMenuAnchorGeometry(menuAnchor, interactiveHighlight, pressTransform)
     val menuAnchorForeground = rememberMenuAnchorForeground(
-        material, frostRadius, sourceMaterialPaint,
+        menuAnchor, surfaceBackdrop, material, frostRadius, sourceMaterialPaint,
         materialEffect = sourceMaterialEffect,
         usesShadowLift = navigationMaterial && !preserveBackdropColors,
         usesInnerShadows = innerShadows != null && !appearance.reduceTransparency,
@@ -1301,6 +1344,7 @@ fun GlassSurface(
         )
     }
     val drawSurface: @Composable (Modifier) -> Unit = { surfaceModifier ->
+        val anchor = menuAnchor
         Box(
             modifier = surfaceModifier
                 .then(
@@ -1310,19 +1354,26 @@ fun GlassSurface(
                 )
                 .then(
                     if (onClick != null) {
+                        val clickAction = if (anchor == null) onClick else ({
+                            anchor.captureOpeningPress()
+                            onClick()
+                        })
                         val click = if (onLongClick != null) Modifier.combinedClickable(
                             enabled = enabled,
                             interactionSource = null,
                             indication = null,
                             role = Role.Button,
-                            onClick = onClick,
-                            onLongClick = onLongClick,
+                            onClick = clickAction,
+                            onLongClick = if (anchor == null) onLongClick else ({
+                                anchor.captureOpeningPress()
+                                onLongClick()
+                            }),
                         ) else Modifier.clickable(
                             enabled = enabled,
                             interactionSource = null,
                             indication = null,
                             role = Role.Button,
-                            onClick = onClick,
+                            onClick = clickAction,
                         )
                         click.then(if (enabled) interactiveHighlight.gestureModifier else Modifier)
                     } else {
@@ -1332,6 +1383,9 @@ fun GlassSurface(
                 .then(if (toolbarMember != null && !sharesToolbarSurface) {
                     Modifier.drawWithContent { toolbarMember.drawForeground(this) }
                 } else Modifier)
+                .modifierLocalConsumer { menuAnchor = ModifierLocalMenuAnchor.current }
+                // Nested surfaces cannot replace their enclosing button's foreground.
+                .modifierLocalProvider(ModifierLocalMenuAnchor) { null }
                 .then(menuAnchorForeground),
             contentAlignment = contentAlignment,
             content = {
@@ -1370,11 +1424,25 @@ fun GlassSurface(
             },
         )
     }
+    val toolbarSourceLayer = if (toolbarMember != null && !sharesToolbarSurface) rememberGraphicsLayer() else null
+    val toolbarSourceCapture = if (toolbarMember != null && toolbarSourceLayer != null) {
+        val run = remember(toolbarMember) { listOf(toolbarMember) }
+        val group = toolbarMember.group
+        DisposableEffect(group, run, toolbarSourceLayer) {
+            onDispose { group.clearMenuSurface(run, toolbarSourceLayer) }
+        }
+        Modifier.drawWithContent {
+            if (group.isMenuSourcePortaled(toolbarMember)) {
+                toolbarSourceLayer.record { this@drawWithContent.drawContent() }
+                group.recordMenuSurface(run, toolbarSourceLayer, includesForeground = true)
+            } else drawContent()
+        }
+    } else Modifier
     val measuredModifier = if (navigationFlexSize != null) modifier.onSizeChanged {
         navigationFlexSize.value = Size(it.width.toFloat(), it.height.toFloat())
     } else modifier
     if (toolbarMember == null && contactMember == null) {
-        drawSurface(measuredModifier.then(glassModifier))
+        drawSurface(measuredModifier.then(anchorGeometry).then(glassModifier))
     } else {
         // Register an untransformed layout wrapper. The inner surface owns press scaling,
         // so a press cannot change adjacency or apply the same deformation twice.
@@ -1386,7 +1454,7 @@ fun GlassSurface(
             },
             propagateMinConstraints = true,
         ) {
-            drawSurface(glassModifier)
+            drawSurface(anchorGeometry.then(toolbarSourceCapture).then(glassModifier))
         }
     }
 }

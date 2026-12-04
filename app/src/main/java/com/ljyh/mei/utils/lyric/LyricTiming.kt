@@ -7,6 +7,9 @@ import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeSyllable
 import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
 import com.mocharealm.accompanist.lyrics.core.model.synced.UncheckedSyncedLine
 
+// Whole-millisecond ceiling of CASpringAnimation's 2.3432336412 s settling duration.
+internal const val KaraokeSyllableLiftSettleMs = 2_344
+
 /** Renderer time may stop changing only after every visible animation has saturated. */
 internal class KaraokeRenderTimeWindow(
     val first: Int,
@@ -14,18 +17,19 @@ internal class KaraokeRenderTimeWindow(
     private val safeRawFirst: Int,
     private val safeRawLast: Int,
 ) {
+    fun canChangeAt(timeMs: Int): Boolean =
+        timeMs < safeRawFirst || timeMs > safeRawLast || (timeMs >= first && timeMs < last)
+
     fun sample(timeMs: Int): Int {
-        // lyrics-ui's simple float uses Int subtraction. Preserve its original
-        // arithmetic for unusual clock values which would overflow that subtraction.
+        // Keep unusual clock values outside the verified bound on the raw time path.
         if (timeMs < safeRawFirst || timeMs > safeRawLast) return timeMs
         return timeMs.coerceIn(first, last)
     }
 }
 
 /**
- * Static bounds audited against lyrics-ui 1.0.19: karaoke fill, 700ms simple
- * float, word/glyph/phonetic animations, and nested vocals' inclusive +/-600ms
- * visibility. Focus, scrolling and breathing dots must keep the original clock.
+ * Bounds for karaoke fill, syllable lift, sustained effects, and nested vocals'
+ * inclusive +/-600ms visibility. Scrolling and breathing dots use raw time.
  */
 internal fun karaokeRenderTimeWindow(line: KaraokeLine): KaraokeRenderTimeWindow? {
     val nested = (line as? KaraokeLine.MainKaraokeLine)?.accompanimentLines.orEmpty()
@@ -48,7 +52,8 @@ internal fun karaokeRenderTimeWindow(line: KaraokeLine): KaraokeRenderTimeWindow
             earliestSyllable = minOf(earliestSyllable, start)
             latestSyllable = maxOf(latestSyllable, start)
             first = minOf(first, start)
-            last = maxOf(last, syllable.end.toLong(), start + 700L)
+            // The library can split a timed source syllable into several shaped graphemes.
+            last = maxOf(last, syllable.end.toLong() + KaraokeSyllableLiftSettleMs)
         }
     }
 

@@ -2,11 +2,14 @@ package com.ljyh.mei.source
 
 import com.ljyh.mei.source.api.*
 import com.ljyh.mei.data.model.toMediaMetadata
+import com.ljyh.mei.playback.CompletedPlaybackHistorySession
+import com.ljyh.mei.playback.PlaybackHistoryReporter
 import com.ljyh.mei.ui.model.MoreAction
 import com.ljyh.mei.ui.model.availableFor
 import com.ljyh.mei.source.core.*
 import com.ljyh.mei.source.platform.SourceWebOwner
 import com.ljyh.mei.source.platform.SourceWebRecipe
+import com.ljyh.mei.source.platform.SourceWebRequest
 import com.ljyh.mei.ui.screen.source.mergeFallbackOrder
 import com.ljyh.mei.ui.screen.source.orderedPlayableInstances
 import com.ljyh.mei.ui.screen.search.SearchType
@@ -266,7 +269,12 @@ class SourceResolutionTest {
         val song = parser.cloud(com.google.gson.JsonParser.parseString("""{
             "id":"song-00042","name":"Song","artist":"Artist","album":"Album","durationMs":1000,"fileSize":10,"bitrate":320,"addTime":0
         }"""))
-        assertEquals(TrackRef("qq", "song-00042"), song.track.ref)
+        assertEquals(TrackRef("qq", "song-00042"), song.track?.ref)
+        val matchedFile = parser.cloud(com.google.gson.JsonParser.parseString("""{"id":"file/1","name":"Matched","trackId":"mid42"}"""))
+        assertEquals("file/1", matchedFile.id)
+        assertEquals(TrackRef("qq", "mid42"), matchedFile.track?.ref)
+        val unmatchedFile = parser.cloud(com.google.gson.JsonParser.parseString("""{"id":"file/2","name":"Original","trackId":null}"""))
+        assertNull(unmatchedFile.track)
         val comment = parser.comment(com.google.gson.JsonParser.parseString("""{
             "commentId":"comment:008","user":{"userId":"user:0007","nickname":"Listener"},
             "content":"A reply","time":1,"timeStr":"Now","liked":false,"likedCount":0,"replyCount":2
@@ -334,10 +342,13 @@ class SourceResolutionTest {
     @Test fun webRecipesOnlyMapDeclaredFeatureActionsAndFixedPromptVerbs() {
         val owner = SourceWebOwner(setOf("music.example.com"), sdkNamespace = "fixture.web", features = mapOf("web" to setOf("openPage")))
         val parameters = com.google.gson.JsonParser.parseString("""{
-            "url":"https://music.example.com/","bridgeAliases":{"page.setTitle":"page.title"},
+            "url":"https://music.example.com/","userAgentSuffix":"ExampleMusic/9.6.36","clientAppVersion":"9.6.36",
+            "bridgeAliases":{"page.setTitle":"page.title"},
             "urlMappings":[{"scheme":"fixture","host":"page","pathPrefix":"/artist","feature":"web","action":"openPage","parameters":{"page":"Artist"}}]
         }""").asJsonObject
         val recipe = SourceWebRecipe.parse(SourceHostEffect("web.page", parameters), owner)
+        assertEquals("ExampleMusic/9.6.36", recipe.userAgentSuffix)
+        assertEquals("9.6.36", recipe.clientAppVersion)
         assertEquals("page.title", recipe.bridgeAliases["page.setTitle"])
         assertEquals("Artist", recipe.navigation("fixture://page/artist/details", owner)?.parameters?.get("page")?.asString)
         assertNull(recipe.navigation("fixture://page/artists", owner))
@@ -347,6 +358,8 @@ class SourceResolutionTest {
             { it.getAsJsonObject("bridgeAliases").addProperty("execute", "android.reflect") },
             { it.getAsJsonArray("urlMappings")[0].asJsonObject.addProperty("action", "deleteAccount") },
             { it.getAsJsonArray("urlMappings")[0].asJsonObject.addProperty("scheme", "intent") },
+            { it.addProperty("userAgentSuffix", "ExampleMusic/9.6.36\r\nX-Other: value") },
+            { it.addProperty("clientAppVersion", "9.6.36 (Android)") },
         )) {
             val invalid = parameters.deepCopy().also(mutate)
             try { SourceWebRecipe.parse(SourceHostEffect("web.page", invalid), owner); fail("An undeclared bridge action must be blocked") }
@@ -363,9 +376,57 @@ class SourceResolutionTest {
         val recipe = SourceWebRecipe.parse(SourceHostEffect("web.auth", parameters), owner)
         assertEquals(setOf("SESSION"), recipe.cookieNames)
         assertFalse(owner.toString().contains("private-fixture"))
+        val cookies = com.google.gson.JsonObject().apply { add("cookies", com.google.gson.JsonObject()) }
+        assertFalse(recipe.acceptsCookieResult(cookies))
+        parameters.addProperty("allowEmptyCookies", false)
+        assertFalse(SourceWebRecipe.parse(SourceHostEffect("web.auth", parameters), owner).acceptsCookieResult(cookies))
+        parameters.addProperty("allowEmptyCookies", true)
+        val recovery = SourceWebRecipe.parse(SourceHostEffect("web.auth", parameters), owner)
+        assertTrue(recovery.acceptsCookieResult(cookies))
+        assertFalse(recovery.acceptsCookieResult(com.google.gson.JsonObject()))
+        cookies.getAsJsonObject("cookies").addProperty("SESSION", "fixture")
+        assertTrue(recipe.acceptsCookieResult(cookies))
+        val invalid = parameters.deepCopy().apply { addProperty("allowEmptyCookies", "true") }
+        assertThrows(SourceException::class.java) { SourceWebRecipe.parse(SourceHostEffect("web.auth", invalid), owner) }
+        val missingNames = parameters.deepCopy().apply { remove("cookieNames") }
+        assertThrows(SourceException::class.java) { SourceWebRecipe.parse(SourceHostEffect("web.auth", missingNames), owner) }
         parameters.add("cookieHosts", com.google.gson.JsonArray().apply { add("other.example.com") })
         try { SourceWebRecipe.parse(SourceHostEffect("web.auth", parameters), owner); fail("Cookies may only leave approved page hosts") }
         catch (error: SourceException) { assertEquals(SourceErrorCode.PLUGIN, error.code) }
+    }
+
+    @Test fun browserLoginCanStartEachAttemptWithoutThePreviousWebSession() {
+        val netease = ProviderInstanceId("script:org.meilox.source.netease:default")
+        val owner = SourceWebOwner(setOf("music.example.com"), mapOf("music.example.com" to "MUSIC_A=previous"),
+            SourceAccount(SourceAccountRef(netease, ProviderAccountId("A")), "Previous"), "fixture")
+        val parameters = com.google.gson.JsonObject().apply {
+            addProperty("url", "https://music.example.com/login")
+            add("cookieNames", com.google.gson.JsonArray().apply { add("MUSIC_U") })
+        }
+        val anchor = "source-session-generation"
+        fun request(type: String = "web.auth", provider: String = ProviderIds.NETEASE,
+            instance: ProviderInstanceId = netease, feature: String = "login", action: String = "webLogin"): SourceWebRequest {
+            val scope = SourceEffectScope(provider, instance, "1", null, feature, action, "screen", "token",
+                active = { true }, validate = {})
+            return SourceWebRequest(SourceWebRecipe.parse(SourceHostEffect(type, parameters), owner), scope, owner, anchor)
+        }
+        val login = request()
+        assertEquals(anchor, login.profileName)
+        assertNotEquals(anchor, login.browserProfileName)
+        assertNotEquals(login.browserProfileName, request().browserProfileName)
+        assertTrue(login.owner.cookieHeaders.isEmpty())
+        assertNull(login.owner.account)
+        for (ordinary in listOf(request(type = "web.page"), request(feature = "web", action = "openPage"),
+                request(provider = "other"), request(instance = ProviderInstanceId("fixture:other")))) {
+            assertEquals(anchor, ordinary.browserProfileName)
+            assertSame(owner, ordinary.owner)
+        }
+        parameters.addProperty("freshProfile", true)
+        val qq = request(provider = "qqmusic", instance = ProviderInstanceId("script:org.meilox.qqmusic:default"), action = "wechatWebLogin")
+        assertNotEquals(anchor, qq.browserProfileName)
+        assertNull(qq.owner.account)
+        assertTrue(qq.owner.cookieHeaders.isEmpty())
+        assertThrows(SourceException::class.java) { request(type = "web.page") }
     }
 
     @Test fun webMultipartKeepsSelectedFilesNativeAndPreservesRepeatedFields() {
@@ -426,7 +487,7 @@ class SourceResolutionTest {
         override var version = "1"
         override var status = SourceStatus.READY
         override var capabilities = setOf(SourceCapability.FEATURES)
-        override val features = mapOf("account" to setOf("login"), "login" to setOf("webLogin", "logout"),
+        override var features = mapOf("account" to setOf("login"), "login" to setOf("webLogin", "logout"),
             "discovery" to setOf("cloudShuffle", "officialShuffle", "shufflePolicy"))
         override val accountRevision = kotlinx.coroutines.flow.MutableStateFlow("account-A")
         val calls = mutableListOf<com.google.gson.JsonObject>()
@@ -456,6 +517,32 @@ class SourceResolutionTest {
                     committedRevision = null
                 }
             }
+        }
+    }
+
+    @Test fun durationOnlyReportsUseActualPlayedTimeAndTheAccountBoundAtStart() = runBlocking {
+        val source = EffectProvider().apply { features = mapOf("history" to setOf("recordPlaybackDuration")) }
+        val router = SourceRouter(ProviderRegistry(listOf(source)))
+        val executor = SourceFeatureExecutor(router)
+        val recorded = CompletableDeferred<Unit>()
+        source.respond = { recorded.complete(Unit); com.google.gson.JsonPrimitive(true) }
+        val reporter = PlaybackHistoryReporter { providerId, scope ->
+            assertEquals(source.id, providerId)
+            BoundSourceFeatures(router, executor, source, source.accountRevision.value, scope, SourceHostEffectHandler.Unsupported)
+        }
+        try {
+            reporter.recordStart("first", TrackRef(source.id, "first"), 1_000, "First", "", 60_000)
+            source.accountRevision.value = "account-B"
+            reporter.recordDuration(CompletedPlaybackHistorySession("first", 2_500, 1_000, "skip"), 5_000)
+            reporter.recordStart("second", TrackRef(source.id, "second"), 5_000, "Second", "", 80_000)
+            reporter.recordDuration(CompletedPlaybackHistorySession("second", 3_400, 5_000, "skip"), 10_000)
+            withTimeout(5_000) { recorded.await() }
+            val report = source.calls.single()
+            assertEquals("second", report["songId"].asString)
+            assertEquals(3_400L, report["playedDurationMs"].asLong)
+            assertEquals(3, report["timeSeconds"].asInt)
+        } finally {
+            reporter.close()
         }
     }
 
@@ -542,13 +629,13 @@ class SourceResolutionTest {
                 com.google.gson.JsonParser.parseString("""{"authenticated":true,"id":"opaque-user"}""")
             }
         }
-        bound.webLogin()
+        bound.login("webLogin")
         assertEquals(1, opened)
         assertEquals("logged-in", source.accountRevision.value)
         bound.ensureCurrent()
         for (invalid in listOf("{}", """{"authenticated":false}""", """{"authenticated":"true"}""", """{"status":"authenticated"}""")) {
             source.respond = { com.google.gson.JsonParser.parseString(invalid) }
-            try { bound.webLogin(); fail("Only explicit authentication may complete the generic login flow") }
+            try { bound.login("webLogin"); fail("Only explicit authentication may complete the generic login flow") }
             catch (error: SourceException) { assertEquals(SourceErrorCode.INVALID_RESPONSE, error.code) }
         }
         source.respond = {
@@ -1587,14 +1674,41 @@ class SourceResolutionTest {
         override val displayName = id
         override val capabilities = setOf(SourceCapability.SEARCH, SourceCapability.TRACK, SourceCapability.PLAYBACK)
         var calls = 0
+        var metadataFailure: SourceErrorCode? = null
         override suspend fun search(query: String, page: PageRequest) = SourcePage(listOf(candidate))
-        override suspend fun getTrack(ref: TrackRef) = candidate
+        override suspend fun getTrack(ref: TrackRef): Track {
+            metadataFailure?.let { throw SourceException(it) }
+            return candidate
+        }
         override suspend fun resolve(ref: TrackRef, requestedQuality: String): AudioResource {
             calls++
             failure?.let { throw SourceException(it) }
             return AudioResource("https://audio.example/$id", "standard", contentId = "bytes")
         }
     }
+
+    private class PlaybackOnlyProvider(
+        override val id: String,
+        private val supportedProvider: String = "original",
+        private val failure: SourceErrorCode? = null,
+        override val status: SourceStatus = SourceStatus.READY,
+    ) : MusicProvider, PlaybackCapability, OriginalTrackPlaybackCapability {
+        override val displayName = id
+        override val capabilities = setOf(SourceCapability.PLAYBACK)
+        val calls = mutableListOf<Pair<Track, String>>()
+
+        override fun supportsOriginalTrack(ref: TrackRef) = ref.providerId == supportedProvider
+
+        override suspend fun resolve(ref: TrackRef, requestedQuality: String): AudioResource =
+            error("Playback-only sources must receive the original recording metadata")
+
+        override suspend fun resolveOriginalTrack(track: Track, requestedQuality: String, acceptsResource: (AudioResource) -> Boolean): AudioResource {
+            calls += track to requestedQuality
+            failure?.let { throw SourceException(it) }
+            return AudioResource("https://audio.example/$id", requestedQuality)
+        }
+    }
+
     private fun resolver(providers: List<MusicProvider>, settings: SourceSettings = SourceSettings(autoFallbackEnabled = true, fallbackOrder = listOf("a", "b", "c"))) = PlaybackResolver(ProviderRegistry(providers), { settings })
 
     @Test fun originalSuccessStopsFallbackAndPreservesIdentity() = runTest {
@@ -1623,6 +1737,114 @@ class SourceResolutionTest {
         catch (error: PlaybackResolutionException) { assertEquals(SourceErrorCode.AUTH_EXPIRED, error.attempts.single().error) }
         assertEquals(0, a.calls)
     }
+
+    @Test fun playbackOnlySourcesRequireFallbackOptInAndAnEnabledSource() = runTest {
+        val origin = Provider("original", original, SourceErrorCode.UNAVAILABLE)
+        val lx = PlaybackOnlyProvider("lx")
+        val disabled = PlaybackOnlyProvider("disabled-lx", status = SourceStatus.DISABLED)
+        val enabledSettings = SourceSettings(autoFallbackEnabled = true, fallbackOrder = listOf(lx.id))
+        val settings = listOf(
+            SourceSettings(),
+            enabledSettings.copy(autoFallbackEnabled = false),
+            enabledSettings.copy(fallbackOrder = listOf(disabled.id)),
+            enabledSettings.copy(disabledTrackFallbacks = setOf(TrackRefCodec.encode(original.ref))),
+        )
+        for (policy in settings) {
+            assertFailsWithUnavailable { resolver(listOf(origin, lx, disabled), policy).resolve(original, "standard") }
+        }
+        assertTrue(lx.calls.isEmpty())
+        assertTrue(disabled.calls.isEmpty())
+    }
+
+    @Test fun explicitOrderIncludesPlaybackOnlyAndOriginalAtTheirConfiguredPositions() = runTest {
+        val origin = Provider("original", original)
+        val lx = PlaybackOnlyProvider("lx")
+        val unavailable = PlaybackOnlyProvider("failed", failure = SourceErrorCode.PLUGIN)
+        val ordered = listOf(unavailable.id, lx.id, origin.id)
+        val settings = SourceSettings(autoFallbackEnabled = true, preferOriginalProvider = false, fallbackOrder = ordered)
+        val providers = listOf(origin, lx, unavailable)
+        val result = resolver(providers, settings).resolve(original, "standard")
+        assertEquals(listOf(unavailable.instanceId, lx.instanceId), result.attempts.map { it.instanceId })
+        assertEquals(0, origin.calls)
+        val reordered = settings.copy(fallbackOrder = listOf(unavailable.id, origin.id, lx.id))
+        val second = resolver(providers, reordered).resolve(original, "standard")
+        assertEquals(listOf(unavailable.instanceId, origin.instanceId), second.attempts.map { it.instanceId })
+        assertEquals(1, origin.calls)
+        val originalFirst = resolver(providers, settings.copy(preferOriginalProvider = true)).resolve(original, "standard")
+        assertEquals(listOf(origin.instanceId), originalFirst.attempts.map { it.instanceId })
+    }
+
+    @Test fun missingCatalogMatchesDoNotHideSourcePermissionFailures() = runTest {
+        val origin = Provider("original", original, SourceErrorCode.UNAVAILABLE)
+        val restricted = PlaybackOnlyProvider("restricted", failure = SourceErrorCode.PERMISSION_DENIED)
+        val missing = Provider("catalog", track("catalog"), SourceErrorCode.NOT_FOUND)
+        val settings = SourceSettings(autoFallbackEnabled = true, fallbackOrder = listOf(restricted.id, missing.id))
+        try {
+            resolver(listOf(origin, restricted, missing), settings).resolve(original, "dolby")
+            fail("Expected the permission failure")
+        } catch (error: PlaybackResolutionException) {
+            assertEquals(SourceErrorCode.PERMISSION_DENIED, error.code)
+            assertEquals(listOf(SourceErrorCode.UNAVAILABLE, SourceErrorCode.PERMISSION_DENIED, SourceErrorCode.NOT_FOUND),
+                error.attempts.map { it.error })
+        }
+    }
+
+    @Test fun playbackOnlyResolutionUsesHydratedOriginalAndKeepsStreamingProvenance() = runTest {
+        val origin = Provider("original", original, SourceErrorCode.UNAVAILABLE)
+        val lx = PlaybackOnlyProvider("lx")
+        val settings = SourceSettings(autoFallbackEnabled = true, fallbackOrder = listOf(lx.id))
+        val playback = resolver(listOf(origin, lx), settings)
+        val restored = Track(original.ref, "", emptyList())
+        val result = playback.resolve(restored, "lossless")
+
+        assertEquals(listOf(original to "lossless"), lx.calls)
+        assertEquals(listOf(SourceErrorCode.UNAVAILABLE, null), result.attempts.map { it.error })
+        assertEquals(original.ref, result.originTrackRef)
+        assertEquals(TrackRef(lx.id, TrackRefCodec.encode(original.ref)), result.resolvedTrackRef)
+        assertEquals(lx.id, result.actualAudioProviderId)
+        assertEquals(lx.instanceId, result.instanceId)
+        assertEquals(CachePolicy.NO_STORE, result.resource.cachePolicy)
+        assertFailsWithUnavailable { playback.resolve(restored, "lossless", allowPlaybackOnlyFallback = false) }
+        assertEquals(1, lx.calls.size)
+    }
+
+    @Test fun directPlaybackCanUseRestoredIdsWhileCatalogMatchingWaitsForMetadata() = runTest {
+        val origin = Provider("original", original, SourceErrorCode.UNAVAILABLE).apply {
+            metadataFailure = SourceErrorCode.NETWORK
+        }
+        val restored = Track(original.ref, "", emptyList(), durationMs = original.durationMs)
+        val direct = PlaybackOnlyProvider("direct")
+        val settings = SourceSettings(autoFallbackEnabled = true, fallbackOrder = listOf("direct", "catalog"))
+        val catalog = Provider("catalog", track("catalog"))
+        val result = resolver(listOf(origin, direct, catalog), settings).resolve(restored, "standard")
+        assertEquals(listOf(restored to "standard"), direct.calls)
+        assertEquals(direct.id, result.actualAudioProviderId)
+
+        val unavailable = PlaybackOnlyProvider("direct", failure = SourceErrorCode.UNAVAILABLE)
+        val playback = resolver(listOf(origin, unavailable, catalog), settings)
+        val failure = runCatching { playback.resolve(restored, "standard") }.exceptionOrNull() as PlaybackResolutionException
+        assertEquals(listOf(SourceErrorCode.UNAVAILABLE, SourceErrorCode.UNAVAILABLE, SourceErrorCode.NETWORK),
+            failure.attempts.map { it.error })
+        origin.metadataFailure = null
+        assertEquals(catalog.id, playback.resolve(restored, "standard").actualAudioProviderId)
+    }
+
+    @Test fun unsupportedAndFailedPlaybackOnlySourcesAllowCatalogFallback() = runTest {
+        val origin = Provider("original", original, SourceErrorCode.UNAVAILABLE)
+        val unsupported = PlaybackOnlyProvider("unsupported-lx", supportedProvider = "other")
+        val failed = PlaybackOnlyProvider("failed-lx", failure = SourceErrorCode.NETWORK)
+        val catalog = Provider("catalog", track("catalog"))
+        val settings = SourceSettings(autoFallbackEnabled = true, fallbackOrder = listOf(unsupported.id, failed.id, catalog.id))
+        val result = resolver(listOf(origin, unsupported, failed, catalog), settings).resolve(original, "standard")
+
+        assertTrue(unsupported.calls.isEmpty())
+        assertEquals(listOf(original to "standard"), failed.calls)
+        assertEquals(listOf(origin.instanceId, failed.instanceId, catalog.instanceId), result.attempts.map { it.instanceId })
+        assertEquals(SourceErrorCode.NETWORK, result.attempts[1].error)
+        assertEquals(catalog.candidate.ref, result.resolvedTrackRef)
+        assertEquals(CachePolicy.ALLOW, result.resource.cachePolicy)
+    }
+
     @Test fun duplicateSourcesAreAttemptedOnce() = runTest {
         val a = Provider("a", track("a"), SourceErrorCode.UNAVAILABLE)
         try { resolver(listOf(a), SourceSettings(true, true, listOf("a", "a", "a"))).resolve(original, "standard"); fail() }

@@ -1,5 +1,8 @@
 package com.ljyh.mei.utils.lyric
 
+import com.ljyh.mei.data.model.availableLrc
+import com.ljyh.mei.data.model.wordTimedRomanization
+import com.ljyh.mei.data.model.wordTimedTranslation
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.ui.model.LyricSource
 import com.ljyh.mei.ui.model.LyricSourceData
@@ -25,12 +28,12 @@ internal fun buildLyricVariants(
         lyric.yrc?.lyric?.takeIf(String::isNotBlank)?.let { yrc ->
             addVersion(LyricSource.NetEaseCloudMusic, true) {
                 attachPhonetics(
-                    YRCParser.parse(yrc, lyric.ytlrc?.lyric ?: lyric.tlyric?.lyric),
-                    lyric.romalrc?.lyric,
+                    YRCParser.parse(yrc, lyric.wordTimedTranslation),
+                    lyric.wordTimedRomanization,
                 )
             }
         }
-        lyric.lrc?.lyric?.takeIf(String::isNotBlank)?.let { lrc ->
+        lyric.availableLrc?.takeIf(String::isNotBlank)?.let { lrc ->
             addVersion(LyricSource.NetEaseCloudMusic, false) {
                 attachPhonetics(LRCParser.parse(lrc, lyric.tlyric?.lyric), lyric.romalrc?.lyric)
             }
@@ -51,7 +54,11 @@ internal fun buildLyricVariants(
         }
     }
     sources.filterIsInstance<LyricSourceData.Provider>().firstOrNull()?.let { source ->
-        addVersion(LyricSource.Provider, false) { LRCParser.parse(source.lyric.text, source.lyric.translation) }
+        val lyric = source.lyric
+        lyric.wordTimed?.let { words ->
+            addVersion(LyricSource.Provider, true) { attachPhonetics(QRCParser.parse(words, lyric.translation), lyric.romanization) }
+        }
+        addVersion(LyricSource.Provider, false) { attachPhonetics(LRCParser.parse(lyric.text, lyric.translation), lyric.romanization) }
     }
 }
 
@@ -59,7 +66,7 @@ internal fun lyricVariantOf(data: LyricData): LyricVariant? = when (data.source)
     LyricSource.AM -> LyricVariant.AppleMusic
     LyricSource.NetEaseCloudMusic -> if (data.isVerbatim) LyricVariant.NeteaseYrc else LyricVariant.NeteaseLrc
     LyricSource.QQMusic -> if (data.isVerbatim) LyricVariant.QqQrc else LyricVariant.QqLrc
-    LyricSource.Provider -> LyricVariant.ProviderLrc
+    LyricSource.Provider -> if (data.isVerbatim) LyricVariant.ProviderQrc else LyricVariant.ProviderLrc
     LyricSource.Empty, LyricSource.Loading -> null
 }
 

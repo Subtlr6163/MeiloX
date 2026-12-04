@@ -3,6 +3,7 @@ package com.ljyh.mei.ui.model
 import com.ljyh.mei.data.model.Lyric
 import com.ljyh.mei.data.model.qq.u.LyricResult
 import com.ljyh.mei.data.model.qq.u.SearchResult
+import com.ljyh.mei.source.core.BoundSourceFeatures
 import com.mocharealm.accompanist.lyrics.core.model.SyncedLyrics
 
 
@@ -10,7 +11,8 @@ data class LyricData(
     val isVerbatim: Boolean = false,
     val isPureMusic: Boolean = false,
     val source: LyricSource = LyricSource.Empty,
-    val lyricLine: SyncedLyrics
+    val lyricLine: SyncedLyrics,
+    @Transient internal val privateSession: BoundSourceFeatures? = null,
 )
 
 
@@ -37,6 +39,7 @@ enum class LyricVariant(val source: LyricSource) {
     QqQrc(LyricSource.QQMusic),
     QqLrc(LyricSource.QQMusic),
     ProviderLrc(LyricSource.Provider),
+    ProviderQrc(LyricSource.Provider),
 }
 
 sealed class LyricSourceData(val source: LyricSource, val priority: Int) {

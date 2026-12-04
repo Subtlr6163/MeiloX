@@ -25,6 +25,7 @@ data class SourcePlaylist(
     val editableActions: Set<PlaylistEditAction> = emptySet(),
     val playCount: Long? = null,
     val subtitle: String? = null,
+    val supportsComments: Boolean = false,
 )
 
 data class SourceAlbumInfo(
@@ -35,6 +36,7 @@ data class SourceAlbumInfo(
     val trackCount: Int = 0,
     val description: String? = null,
     val publishedAtMs: Long? = null,
+    val supportsComments: Boolean = false,
 )
 
 data class SourceArtistInfo(
@@ -113,12 +115,15 @@ data class SourceFeedPage(
     val nextCursor: String? = null,
 )
 
+data class SourceMembership(val label: String, val iconUrl: String? = null)
+
 data class SourceAccountRef(val instanceId: ProviderInstanceId, val accountId: ProviderAccountId)
 data class SourceAccount(
     val ref: SourceAccountRef,
     val displayName: String,
     val avatarUrl: String = "",
     val sessionRevision: String = "",
+    val membership: SourceMembership? = null,
 )
 
 enum class LibraryCollection(val operation: String, val type: ContentType) {

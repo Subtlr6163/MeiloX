@@ -1,5 +1,8 @@
 package com.ljyh.mei.utils.lyric
 
+import com.ljyh.mei.data.model.availableLrc
+import com.ljyh.mei.data.model.wordTimedRomanization
+import com.ljyh.mei.data.model.wordTimedTranslation
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.ui.model.LyricSource
 import com.ljyh.mei.ui.model.LyricSourceData
@@ -94,14 +97,13 @@ fun mergeLyrics(sources: List<LyricSourceData>, isPureMusic: Boolean = false): L
         val n = neteaseSource.lyric
         val yrc = n.yrc?.lyric
         if (!yrc.isNullOrBlank()) {
-            val translation = n.ytlrc?.lyric ?: n.tlyric?.lyric
             val yrcContent = yrc.trim()
             val hasYrcLines = yrcContent.lines().any { line ->
                 val trimmed = line.trim()
                 trimmed.startsWith("[") && trimmed.contains("]") && trimmed.contains("(")
             }
             if (hasYrcLines) {
-                val parsed = attachPhonetics(YRCParser.parse(yrc, translation), n.romalrc?.lyric)
+                val parsed = attachPhonetics(YRCParser.parse(yrc, n.wordTimedTranslation), n.wordTimedRomanization)
                 if (parsed.lines.isNotEmpty()) {
                     Timber.tag("LyricUtils").d("yrc")
                     return LyricData(
@@ -131,11 +133,14 @@ fun mergeLyrics(sources: List<LyricSourceData>, isPureMusic: Boolean = false): L
         // 有些情况下 QQ 有逐字但没有 trans（视为非完整逐字），上面判断要求 trans 存在
     }
 
+    val provider = sources.filterIsInstance<LyricSourceData.Provider>().firstOrNull()?.lyric?.toProviderLyricData()
+    if (provider?.isVerbatim == true) return provider
+
     // ===== 没有任何逐字歌词，按源优先回退 =====
     // 1) NetEase 非逐字（LRC）
     if (neteaseSource != null) {
         val n = neteaseSource.lyric
-        val lrc = n.lrc?.lyric
+        val lrc = n.availableLrc
         if (!lrc.isNullOrBlank()) {
             Timber.tag("LyricUtils").d("NetEase LRC")
             return LyricData(
@@ -162,10 +167,7 @@ fun mergeLyrics(sources: List<LyricSourceData>, isPureMusic: Boolean = false): L
         }
     }
 
-    sources.filterIsInstance<LyricSourceData.Provider>().firstOrNull()?.lyric?.let { lyric ->
-        val parsed = LRCParser.parse(lyric.text, lyric.translation)
-        if (parsed.lines.isNotEmpty()) return LyricData(source = LyricSource.Provider, lyricLine = parsed)
-    }
+    if (provider?.source == LyricSource.Provider) return provider
 
     // 都没有，返回默认
     Timber.tag("LyricUtils").d("no lyric")

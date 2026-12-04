@@ -101,6 +101,14 @@ data class SourceContentState(
     val likedPlaylist: SourcePlaylist? = null,
 )
 
+internal fun SourceContentState.playlistEditActions(ref: ContentRef, provider: MusicProvider?): Set<PlaylistEditAction> {
+    val playlist = (detail as? SourceItem.PlaylistItem)?.playlist ?: return emptySet()
+    val editor = provider as? PlaylistEditCapability ?: return emptySet()
+    if (playlist.ref != ref || providerId != ref.providerId || provider.id != providerId || provider.version != providerVersion ||
+        provider.status != SourceStatus.READY || SourceCapability.PLAYLIST_EDIT !in provider.capabilities || cachedSnapshot) return emptySet()
+    return playlist.editableActions.intersect(editor.playlistEditActions)
+}
+
 /** Every page is pinned to its provider and account; stale work cannot refill a replacement page. */
 @HiltViewModel
 class SourceContentViewModel internal constructor(
@@ -108,8 +116,8 @@ class SourceContentViewModel internal constructor(
     private val preferences: SourcePreferences,
     private val registry: ProviderRegistry,
     val installedPlugins: StateFlow<List<InstalledPlugin>> = MutableStateFlow(emptyList()),
-    private val configurePlugin: suspend (String, Map<String, String>) -> Unit = { _, _ -> throw SourceException(SourceErrorCode.UNSUPPORTED) },
-    private val features: SourceFeatureClient? = null,
+    private val clearPluginSession: suspend (MusicProvider, String?) -> Unit = { _, _ -> throw SourceException(SourceErrorCode.UNSUPPORTED) },
+    internal val features: SourceFeatureClient? = null,
     private val homeCache: SourceHomeFeedCache? = null,
     private val searchIndexDao: SourceTrackSearchIndexDao? = null,
     private val artistLogos: AppleArtistLogoResolver? = null,
@@ -117,7 +125,7 @@ class SourceContentViewModel internal constructor(
     @Inject constructor(router: SourceRouter, preferences: SourcePreferences, registry: ProviderRegistry,
         plugins: ScriptPluginManager, features: SourceFeatureClient, homeCache: SourceHomeFeedCache,
         searchIndexDao: SourceTrackSearchIndexDao, artistLogos: AppleArtistLogoResolver) :
-        this(router, preferences, registry, plugins.installed, { id, values -> plugins.configure(id, values); Unit },
+        this(router, preferences, registry, plugins.installed, plugins::clearSession,
             features, homeCache, searchIndexDao, artistLogos)
     val providers = registry.providers
     val contentRevision = router.contentRevision
@@ -318,13 +326,19 @@ class SourceContentViewModel internal constructor(
         pagination = viewModelScope.launch { load(requested, current.providerId, token, append = true, pageLimit = pageLimit) }
     }
 
-    internal suspend fun indexedTrackMembership(requested: SourceContentRequest, track: TrackRef): Boolean? {
-        val owner = displayedProvider ?: return false
-        if (requested != displayedRequest || requested != request.value || owner.id != track.providerId) return false
-        val catalog = owner as? CatalogIndexCapability ?: return null
+    internal sealed interface IndexedTrackSet {
+        data class Unsupported(val providerId: String) : IndexedTrackSet
+        data object Unavailable : IndexedTrackSet
+        data class Ids(val providerId: String, val ids: Set<TrackRef>) : IndexedTrackSet
+    }
+
+    internal suspend fun indexedTrackIds(requested: SourceContentRequest): IndexedTrackSet {
+        val owner = displayedProvider ?: return IndexedTrackSet.Unavailable
+        if (requested != displayedRequest || requested != request.value) return IndexedTrackSet.Unavailable
+        val catalog = owner as? CatalogIndexCapability ?: return IndexedTrackSet.Unsupported(owner.id)
         val playlistId = ((requested as? SourceContentRequest.Detail)?.ref as? PlaylistRef)?.playlistId
         val collection = (requested as? SourceContentRequest.Library)?.collection
-        if (playlistId == null && collection != LibraryCollection.LIKED_TRACKS) return false
+        if (playlistId == null && collection != LibraryCollection.LIKED_TRACKS) return IndexedTrackSet.Unavailable
         val token = generation
         val revision = contentRevision.value
         val index = try {
@@ -332,12 +346,21 @@ class SourceContentViewModel internal constructor(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            return false
+            return IndexedTrackSet.Unavailable
         }
         if (token != generation || revision != contentRevision.value || requested != request.value ||
-            registry.provider(owner.id) !== owner) return false
-        return index?.let { (playlistId == null || it.playlistId == playlistId) && track in it.ids }
+            registry.provider(owner.id) !== owner) return IndexedTrackSet.Unavailable
+        if (index == null) return IndexedTrackSet.Unsupported(owner.id)
+        if (playlistId != null && index.playlistId != playlistId) return IndexedTrackSet.Unavailable
+        return IndexedTrackSet.Ids(owner.id, index.ids.toHashSet())
     }
+
+    internal suspend fun indexedTrackMembership(requested: SourceContentRequest, track: TrackRef): Boolean? =
+        when (val result = indexedTrackIds(requested)) {
+            is IndexedTrackSet.Unsupported -> if (track.providerId == result.providerId) null else false
+            IndexedTrackSet.Unavailable -> false
+            is IndexedTrackSet.Ids -> track.providerId == result.providerId && track in result.ids
+        }
 
     internal suspend fun locateTrack(requested: SourceContentRequest, track: TrackRef): Int? {
         val token = generation
@@ -1194,9 +1217,20 @@ class SourceContentViewModel internal constructor(
         }
     }
     fun updatePlaylist(ref: PlaylistRef, title: String, description: String?, onUpdated: () -> Unit = {}) =
-        mutate(ref.providerId, { _: Unit -> onUpdated() }) { owner, revision -> router.updatePlaylist(ref, title, description, revision, owner) }
+        editCurrentPlaylist(ref, PlaylistEditAction.UPDATE, onUpdated) { owner, revision ->
+            router.updatePlaylist(ref, title, description, revision, owner)
+        }
     fun deletePlaylist(ref: PlaylistRef, onDeleted: () -> Unit) =
-        mutate(ref.providerId, { _: Unit -> onDeleted() }) { owner, revision -> router.deletePlaylist(ref, revision, owner) }
+        editCurrentPlaylist(ref, PlaylistEditAction.DELETE, onDeleted) { owner, revision ->
+            router.deletePlaylist(ref, revision, owner)
+        }
+    private fun editCurrentPlaylist(ref: PlaylistRef, action: PlaylistEditAction, onSuccess: () -> Unit,
+        edit: suspend (MusicProvider, String?) -> Unit) {
+        val displayed = state.value
+        val owner = displayedProvider ?: return
+        if (request.value != SourceContentRequest.Detail(ref) || action !in displayed.playlistEditActions(ref, owner)) return
+        mutate(ref.providerId, { _: Unit -> onSuccess() }, owner, displayed.accountRevision, action = edit)
+    }
     internal fun addTrackToPlaylist(ref: PlaylistRef, track: TrackRef, onAdded: () -> Unit) {
         val requested = request.value as? SourceContentRequest.Library ?: return
         val provider = displayedProvider ?: return
@@ -1230,7 +1264,7 @@ class SourceContentViewModel internal constructor(
         }
         mutate(ref.providerId, { _: Unit -> onReordered() }) { owner, revision -> router.reorderTracks(ref, tracks, revision, owner) }
     }
-    fun webLogin(providerId: String) {
+    fun login(providerId: String, action: String) {
         if (mutableBusy.value) return
         val requested = request.value
         val owner = registry.provider(providerId) ?: run { mutableMessage.value = SourceErrorCode.MISSING_PROVIDER; return }
@@ -1239,9 +1273,9 @@ class SourceContentViewModel internal constructor(
             try {
                 if (registry.provider(providerId) !== owner) throw CancellationException("Source changed before login")
                 val bound = (features ?: throw SourceException(SourceErrorCode.UNSUPPORTED))
-                    .bind(providerId, "source-web-login:${java.util.UUID.randomUUID()}")
+                    .bind(providerId, "source-login:${java.util.UUID.randomUUID()}")
                 if (registry.provider(providerId) !== owner) throw CancellationException("Source changed while opening login")
-                bound.webLogin()
+                bound.login(action)
                 preferences.update { settings ->
                     settings.copy(fallbackOrder = (settings.fallbackOrder + registry.playable().map { it.instanceId.value }).distinct())
                 }
@@ -1264,8 +1298,7 @@ class SourceContentViewModel internal constructor(
             }
             bound.logout()
         } else {
-            val pluginId = pluginId(providerId) ?: throw SourceException(SourceErrorCode.UNSUPPORTED)
-            configurePlugin(pluginId, emptyMap())
+            clearPluginSession(owner, revision)
         }
     }
 

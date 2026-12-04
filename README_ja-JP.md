@@ -4,9 +4,9 @@
 
 <img src="./screenshot/logo.png" width="120px" style="border-radius:12px"/>
 
-### Mei をベースに Apple Music なデザインを忠実に再現した<br>マルチソース対応の Android 向け音楽クライアント
+### Apple Music を忠実に再現した<br>複数の音源に対応する Android 向け音楽クライアント
 
-![Android](https://img.shields.io/badge/Platform-Android-green?logo=android)
+![Android 12 以降](https://img.shields.io/badge/Android-12%2B-3DDC84?logo=android&amp;logoColor=white)
 ![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-blue)
 ![License](https://img.shields.io/badge/License-GPLv3-orange)
 ![Status](https://img.shields.io/badge/Development-In%20Progress-yellow)
@@ -16,17 +16,18 @@
 ---
 
 Language: [中文](./README.md) | [English](./README_en-US.md) | **日本語**
+
 ## プロジェクトの概要
 
-MeiloX は [Mei](https://github.com/ljyh223/Mei) をベースに改良と複数の音楽ソースに対応した音楽クライアントです。デフォルトで NetEase Cloud Music のソースが組み込まれていますが削除可能です。**Jetpack Compose** でビルドされており、iOS 27 に見られる奥行き感、Liquid Glass のような質感と没入感のある音楽体験を Android 上で実現することを目指しています。
+MeiloX は [Mei](https://github.com/ljyh223/Mei) をベースにした、複数の音源に対応する音楽クライアントです。標準で NetEase Cloud Music の音源が入っており、不要なら削除できます。**Jetpack Compose** で開発され、iOS 27 の Apple Music の使い心地を Android で再現することを目指しています。
 
-このプロジェクトは 3 つを重視しています:
+プロジェクトの特徴
 
-- iOS スタイルのページ構成を用いて、音楽コンテンツを再構成する。
-- Liquid Glass、ダイナミックな背景、アルバムアートを活用し音楽体験をより没入感のあるものにする。
-- 楽曲、プレイリスト、歌詞、プロフィールなどのこれまでの利用履歴や設定を保持。
+- Android で使える、**いちばん** iOS らしいアプリ。
+- ある音源のモバイル向けプロトコルに完全対応した**初の**サードパーティ製クライアント。
+- さまざまなカスタム音源を追加可能。
 
-> MeiloX は非公式かつ個人のオープンソースプロジェクトであり、NetEase Cloud Music や Apple とは一切関係ありません。<br>
+> MeiloX は個人が開発する非公式のオープンソースプロジェクトです。各音楽サービスの運営元や Apple とは関係ありません。<br>
 > プロジェクト自体は音楽リソースを提供しておらず、音楽コンテンツおよび関連する著作権は、それぞれの権利者に帰属します。
 
 ## 機能の概要
@@ -39,8 +40,8 @@ MeiloX は [Mei](https://github.com/ljyh223/Mei) をベースに改良と複数�
 - 単語ごとの歌詞と、多言語歌詞の表示
 - Apple Music スタイルのフルスクリーンプレーヤー、ミニプレーヤー、歌詞のフローティング表示
 - ライト/ダークテーマ、動的なアルバム背景、Liquid Glass のインタラクション効果
-- デフォルトでインストールされ削除も可能な NetEase 音源、独立した QQ Music プラグイン、ユーザーが指定した順序による再生音源の自動切り替え
-- [プラグインマーケット](https://github.com/NEORUAA/MeiloX-Source-Registry)、起動時のバージョンチェックと自動更新。開発者は PR を提出して掲載できます
+- 標準搭載で削除も可能な NetEase Cloud Music 音源、サードパーティ製音源の追加、ユーザーが指定した順序での再生音源の自動切り替え
+- [プラグインマーケット](https://github.com/MeiloX/MeiloX-Source-Registry)、起動時のバージョンチェックと自動更新。開発者は PR を提出して掲載できます
 
 機能は継続的に調整中であり、実際に利用できる範囲はバージョンや音楽ソースのインターフェースの状態によって変わります。
 
@@ -128,7 +129,7 @@ MeiloX の本体コードは [GNU General Public License v3](LICENSE) の下で�
 
 ## ソースからビルド
 
-JDK 21 と Android SDK 37 を使用します。デフォルトでは、同じ階層にある `../Glasmio` から最新のソースをビルドします。
+JDK 21 と Android SDK 37.1 を使用します。デフォルトでは、同じ階層にある `../Glasmio` から最新のソースをビルドします。
 
 ```sh
 git clone https://github.com/NEORUAA/Glasmio.git ../Glasmio
@@ -138,7 +139,7 @@ git clone https://github.com/NEORUAA/Glasmio.git ../Glasmio
 最新リリース済みの Maven パッケージを使用する場合は、ソースの置き換えを明示的に無効化できます。
 
 ```sh
-./gradlew -Pglasmio.source=false -Pglasmio.version=0.1.3 :app:assembleDebug
+./gradlew -Pglasmio.source=false -Pglasmio.version=latest.release :app:assembleDebug
 ```
 
 Glasmio のレンダラー、ナビゲーションビューおよびミニプレーヤーのネイティブアタッチメントアニメーションに関しては [Glasmio のドキュメント](docs/glasmio-integration.md) を参照してください。
@@ -146,6 +147,8 @@ Glasmio のレンダラー、ナビゲーションビューおよびミニプレ
 ## 免責事項
 
 本プロジェクトは、学習と研究および個人的利用を目的としています。本プロジェクトを使用して NetEase Cloud Music のサービスにアクセスする際は、現地の法令と当該音楽サービスの利用規約、関連する著作権要件を遵守してください。プロジェクトの管理者は、サードパーティーサービスの利用、アカウントの状態、音楽コンテンツについて一切の責任を負いません。
+
+本プロジェクトは、学習と研究および個人的利用を目的としています。サードパーティ製の音源を通じて各サービスを利用する際は、現地の法令、各音楽サービスの利用規約、著作権に関する要件を遵守してください。プロジェクトの管理者は、サードパーティのサービスの提供状況、アカウントの状態、音楽コンテンツについて責任を負いません。
 
 **フォントについて：** iOS の組版を再現するため、本プロジェクトは `app/src/main/res/font/` に Apple の **SF Pro**（Apple 公式の SF Pro 配布パッケージより）と **PingFang SC**（`PingFang.ttc` から抽出）を同梱しています。いずれも Apple の専有フォントであり、著作権は Apple に帰属します。本プロジェクトの GPLv3 ライセンスの対象では**ありません**。ローカルでの個人的なビルドにのみ使用してください。これらのフォントを含むソースアーカイブや APK を公開・再配布・商業利用しないでください。公開ビルドを行う場合は、これらのフォントファイルを削除し、再配布が許諾されたフォント（SIL OFL の Noto Sans SC / 源ノ角ゴシックなど）に置き換えてください。
 

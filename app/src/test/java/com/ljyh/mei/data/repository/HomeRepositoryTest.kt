@@ -14,6 +14,7 @@ import com.ljyh.mei.ui.screen.source.SourceContentViewModel
 import com.ljyh.mei.ui.screen.source.SourceProfileState
 import com.ljyh.mei.ui.screen.source.SourceProfileViewModel
 import com.ljyh.mei.ui.component.sourceProfileFeatureScreen
+import com.ljyh.mei.ui.screen.account.accountDestinations
 import com.ljyh.mei.ui.screen.Screen
 import java.io.File
 import java.time.Instant
@@ -88,7 +89,8 @@ class HomeRepositoryTest {
 
     @Test fun profileEntryKeepsLoadingAndTemporaryFailuresOutOfTheLoginFlow() {
         val profile = SourceProfileState(providerId = "netease", featureRoutes = setOf("account/home", "account/login"),
-            features = mapOf("login" to setOf("webLogin", "loginWithMobilePassword", "requestMobileSmsCode", "loginWithMobileSms")))
+            features = mapOf("account" to setOf("accountProfile"),
+                "login" to setOf("webLogin", "loginWithMobilePassword", "requestMobileSmsCode", "loginWithMobileSms")))
         val account = SourceAccount(SourceAccountRef(ProviderInstanceId("fixture:netease"), ProviderAccountId("account")), "Account")
 
         assertEquals(Screen.NeteaseLogin, sourceProfileFeatureScreen(profile))
@@ -100,6 +102,58 @@ class HomeRepositoryTest {
         assertNull(sourceProfileFeatureScreen(profile.copy(providerId = "qq", features = mapOf("login" to setOf("webLogin")))))
         assertEquals(Screen.AccountHome, sourceProfileFeatureScreen(profile.copy(account = account, loading = true)))
         assertEquals(Screen.AccountHome, sourceProfileFeatureScreen(profile.copy(account = account, error = SourceErrorCode.NETWORK)))
+        assertNull(sourceProfileFeatureScreen(profile.copy(account = account, featureRoutes = emptySet())))
+        assertNull(sourceProfileFeatureScreen(profile.copy(account = account, features = emptyMap())))
+    }
+
+    @Test fun accountPagesRequireDeclaredRoutesAndImplementedActions() {
+        val account = mapOf("account" to setOf("accountProfile", "accountDetail", "accountPlaylists"))
+        val pages = setOf(Screen.AccountHome, Screen.AccountSecurity, Screen.AccountConnections, Screen.AccountListeningRank, Screen.ListeningStats)
+        val routes = pages.mapTo(mutableSetOf()) { it.route }
+        assertEquals(setOf(Screen.AccountHome), accountDestinations("kugou", routes, account))
+
+        val features = account + mapOf(
+            "account" to account.getValue("account") + "accountConnections",
+            "security" to setOf("summary", "musician"),
+            "stats" to setOf("listeningStatsSummary", "listeningStatsReport", "listeningStatsYears", "userPlayRecords"),
+        )
+        assertEquals(emptySet<Screen>(), accountDestinations("kugou", emptySet(), features))
+        assertEquals(pages, accountDestinations("kugou", routes, features))
+        assertEquals(pages + Screen.NeteaseMusician, accountDestinations("netease", routes, features))
+    }
+
+    @Test fun firstProfileEntryWaitsForColdStartAccountState() = runTest(dispatcher) {
+        val provider = ProfileProvider(features = mapOf("login" to setOf(
+            "webLogin", "loginWithMobilePassword", "requestMobileSmsCode", "loginWithMobileSms",
+        )))
+        provider.value = null
+        val pending = CompletableDeferred<Unit>()
+        provider.pending = pending
+        val registry = ProviderRegistry(emptyList(), startupPending = true)
+        val preferences = SourcePreferences(MemoryPreferences())
+        preferences.update { it.copy(preferredBrowseProvider = provider.id) }
+        val model = SourceProfileViewModel(preferences, registry,
+            readAccount = { _, _ -> provider.account() },
+            exportAccount = { error("Unexpected export") }).also(models::add)
+
+        runCurrent()
+        assertTrue(model.state.value.providerId.isEmpty())
+        registry.register(provider)
+        runCurrent()
+        assertTrue(model.state.value.providerId.isEmpty())
+        assertEquals(0, provider.reads)
+
+        registry.completeInitialization()
+        runCurrent()
+        assertEquals(provider.id, model.state.value.providerId)
+        assertTrue(model.state.value.loading)
+
+        val firstClick = async { model.awaitAccountEntry(provider.id) }
+        runCurrent()
+        assertFalse(firstClick.isCompleted)
+        pending.complete(Unit)
+        assertEquals(Screen.NeteaseLogin, firstClick.await()?.let(::sourceProfileFeatureScreen))
+        assertEquals(1, provider.reads)
     }
 
     @Test fun sharedProfileRetriesInitialFailuresAndKeepsOnlyTheCurrentAccount() = runTest(dispatcher) {
@@ -669,8 +723,11 @@ class HomeRepositoryTest {
         override val data = MutableStateFlow(emptyPreferences())
         override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = transform(data.value).also { data.value = it }
     }
-    private class ProfileProvider(override val instanceId: ProviderInstanceId = ProviderInstanceId("fixture:profile")) : MusicProvider,
-        AccountCapability, AccountRevisionCapability, FeatureContribution, LibraryCapability, PlaylistCapability {
+    private class ProfileProvider(
+        override val instanceId: ProviderInstanceId = ProviderInstanceId("fixture:profile"),
+        override val features: Map<String, Set<String>> = mapOf("account" to setOf("accountProfile")),
+    ) : MusicProvider, AccountCapability, AccountRevisionCapability, FeatureContribution, LibraryCapability, PlaylistCapability,
+        SourceFeatureCapability {
         override val id = "profile"
         override val displayName = "Profile"
         override var version = "1"
@@ -678,6 +735,8 @@ class HomeRepositoryTest {
         override val collections = setOf(LibraryCollection.LIKED_TRACKS, LibraryCollection.CREATED_PLAYLISTS)
         override val accountRevision = MutableStateFlow<String?>("first-account")
         override val featureRoutes = setOf("account/home", "account/login")
+        override suspend fun invokeFeature(feature: String, action: String, parameters: JsonObject): JsonElement =
+            error("Unexpected feature invocation")
         var value: SourceAccount? = SourceAccount(SourceAccountRef(instanceId, ProviderAccountId("account")), "Account")
         var failure: SourceErrorCode? = null
         var pending: CompletableDeferred<Unit>? = null

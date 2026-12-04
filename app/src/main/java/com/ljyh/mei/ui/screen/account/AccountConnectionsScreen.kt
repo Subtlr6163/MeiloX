@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,7 +31,9 @@ import com.ljyh.mei.data.model.melox.AccountConnectionType
 import com.ljyh.mei.source.shared.OnlineAccountProfile as AccountProfile
 import com.ljyh.mei.source.shared.SharedOnlineRepository
 import com.ljyh.mei.source.shared.SharedOnlineSession
+import com.ljyh.mei.source.shared.lostAccountAccess
 import com.ljyh.mei.ui.component.AutomaticPagination
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioCard
 import io.github.neoruaa.glasmio.ui.GlasmioIconButton
@@ -137,7 +138,9 @@ class AccountConnectionsViewModel internal constructor(
                 ensureActive()
                 if (expected != revision) return@launch
                 val message = error.message?.takeIf(String::isNotBlank) ?: error.toString()
-                _state.value = if (append) {
+                _state.value = if (error.lostAccountAccess()) {
+                    AccountConnectionsState(loading = false, error = message)
+                } else if (append) {
                     _state.value.copy(loadingMore = false, loadMoreError = message)
                 } else {
                     _state.value.copy(loading = false, error = message)
@@ -170,7 +173,7 @@ fun AccountConnectionsScreen(
                 "refresh", stringResource(R.string.refresh), viewModel::refresh,
                 enabled = !state.loading, visualKey = state.loading && state.page != null,
             ) {
-                if (state.loading && state.page != null) CircularProgressIndicator(Modifier.size(20.dp))
+                if (state.loading && state.page != null) MeiloXProgressIndicator(size = 20.dp)
                 else SfIcon(SfSymbol.ArrowClockwise, null)
             })
         },
@@ -178,7 +181,7 @@ fun AccountConnectionsScreen(
         if (state.loading && state.page == null) {
             item(key = "connections-loading") {
                 Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    MeiloXProgressIndicator()
                 }
             }
         }
@@ -236,7 +239,7 @@ fun AccountConnectionsScreen(
                         AutomaticPagination(listOf(userId, type, nextOffset), viewModel::loadMore)
                     }
                     Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(24.dp))
+                        MeiloXProgressIndicator(size = 24.dp)
                     }
                 }
             }

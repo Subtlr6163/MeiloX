@@ -1,22 +1,30 @@
 package com.ljyh.mei.ui.screen.source
 
+import com.ljyh.mei.R
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.ljyh.mei.source.api.*
 import com.ljyh.mei.source.core.*
 import com.ljyh.mei.source.script.*
+import com.ljyh.mei.source.update.CompatibilityMarket
 import com.ljyh.mei.source.update.PreparedSourceUpdate
 import com.ljyh.mei.source.update.SourceUpdateManager
+import com.ljyh.mei.source.update.compatibilityMarketItems
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -26,12 +34,14 @@ import javax.inject.Inject
 
 @HiltViewModel
 class SourceManagementViewModel @Inject constructor(
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     val registry: ProviderRegistry,
     val preferences: SourcePreferences,
     private val manager: ScriptPluginManager,
     val resolver: PlaybackResolver,
     private val updates: SourceUpdateManager,
-    private val features: SourceFeatureClient,
+    internal val features: SourceFeatureClient,
+    private val compatibleSources: CompatibilityMarket,
 ) : ViewModel() {
     val settings = preferences.settings.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SourceSettings())
     val providers = registry.providers
@@ -42,8 +52,15 @@ class SourceManagementViewModel @Inject constructor(
     val updateState = updates.state
     val message = MutableStateFlow<String?>(null)
     val busy = MutableStateFlow(false)
+    val linkImportFailed = MutableStateFlow(false)
+    val invalidImportDomains = MutableStateFlow(false)
+    val invalidCompatibilityDomains = MutableStateFlow(false)
     val editing = MutableStateFlow<InstalledPlugin?>(null)
     val configuration = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val bundledCompatibility = flow { emit(compatibleSources.bundled()) }
+        .flowOn(Dispatchers.IO).catch { emit(emptyList()) }
+    val compatibilityMarket = combine(bundledCompatibility, compatibleSources.remoteEntries, plugins, ::compatibilityMarketItems)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val mutableFallbackOrder = MutableStateFlow<List<String>?>(null)
     val fallbackOrder = mutableFallbackOrder.asStateFlow()
     private var savedFallbackOrder = emptyList<String>()
@@ -52,6 +69,11 @@ class SourceManagementViewModel @Inject constructor(
     private var fallbackOrderVersion = 0L
     private val fallbackOrderMutex = Mutex()
     private val actionMutex = Mutex()
+    private var linkInspection: Job? = null
+    private var marketRefresh: Job? = null
+    val refreshingCompatibilityMarket = MutableStateFlow(false)
+    val marketRefreshFailed = MutableStateFlow(false)
+    val preparingCompatibilityId = MutableStateFlow<String?>(null)
 
     init {
         viewModelScope.launch {
@@ -71,23 +93,60 @@ class SourceManagementViewModel @Inject constructor(
         }
         action { manager.loadInstalled() }
     }
-    private fun action(block: suspend () -> Unit) { viewModelScope.launch {
+    private fun action(block: suspend () -> Unit) {
+        launchAction(::showSourceError, block)
+    }
+
+    private fun launchAction(onFailure: (Exception) -> Unit, block: suspend () -> Unit): Job = viewModelScope.launch {
         actionMutex.withLock {
             busy.value = true
             try { block() } catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { message.value = sourceErrorMessage((error as? SourceException)?.code) }
+            catch (error: Exception) { onFailure(error) }
             finally { busy.value = false }
         }
-    } }
+    }
+    private fun showSourceError(error: Exception) {
+        message.value = context.getString(sourceErrorResource((error as? SourceException)?.code))
+    }
     fun reload() { action { manager.loadInstalled() } }
 
-    fun inspect(uri: Uri) = action {
+    fun inspect(uri: Uri, replacingId: String? = null) = action {
         discardPending()
-        pending.value = manager.inspect(uri)
+        showPreparedImport(manager.inspectFile(uri, replacingId), replacingId)
     }
-    fun refreshMarket() = action {
-        updates.refreshMarket()
-        message.value = updates.state.value.message
+    fun inspectLink(url: String, replacingId: String? = null) {
+        if (linkInspection?.isActive == true) return
+        linkInspection = launchAction(onFailure = { linkImportFailed.value = true }) {
+            discardPending()
+            linkImportFailed.value = false
+            showPreparedImport(manager.inspectLink(url, replacingId = replacingId), replacingId)
+        }
+    }
+    private suspend fun showPreparedImport(prepared: PreparedPlugin, replacingId: String?) {
+        val previous = replacingId?.let { id -> plugins.value.find { it.manifest.id == id } }
+        if (replacingId != null && (previous == null || prepared.manifest.id != replacingId ||
+                prepared.manifest.compatibility != previous.manifest.compatibility)) {
+            withContext(NonCancellable) { manager.discardPrepared(prepared) }
+            throw SourceException(SourceErrorCode.INVALID_RESPONSE)
+        }
+        pending.value = prepared
+    }
+    fun refreshMarket() {
+        if (marketRefresh?.isActive == true) return
+        marketRefresh = viewModelScope.launch {
+            marketRefreshFailed.value = false
+            launch {
+                refreshingCompatibilityMarket.value = true
+                try { compatibleSources.refresh() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { marketRefreshFailed.value = true }
+                finally { refreshingCompatibilityMarket.value = false }
+            }
+            try {
+                if (!updates.refreshMarket()) marketRefreshFailed.value = true
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { marketRefreshFailed.value = true }
+        }
     }
     fun checkUpdates() = action {
         updates.checkNow()
@@ -106,22 +165,59 @@ class SourceManagementViewModel @Inject constructor(
         pendingUpdate.value = prepared
         pending.value = prepared.plugin
     }
-    fun cancelImport() { viewModelScope.launch { withContext(NonCancellable) { discardPending() } } }
+    fun prepareCompatibilityMarketInstall(id: String) = action {
+        discardPending()
+        val item = compatibilityMarket.value.firstOrNull { it.entry.id == id }
+            ?: throw SourceException(SourceErrorCode.UNAVAILABLE)
+        val entry = item.entry
+        preparingCompatibilityId.value = id
+        try {
+            val prepared = manager.inspectMarketScript(entry, item.installedManifest) { compatibleSources.download(entry, it) }
+            showPreparedImport(prepared, item.installedPackageId)
+        } finally {
+            preparingCompatibilityId.value = null
+        }
+    }
+    fun cancelImport() {
+        linkInspection?.cancel()
+        linkInspection = null
+        viewModelScope.launch { withContext(NonCancellable) { discardPending() } }
+    }
     private suspend fun discardPending() {
         val prepared = pending.value
         val update = pendingUpdate.value
         pending.value = null
         pendingUpdate.value = null
+        invalidImportDomains.value = false
         if (update != null) updates.discardPrepared(update)
         else if (prepared != null) manager.discardPrepared(prepared)
     }
-    fun install(onInstalled: (InstalledPlugin) -> Unit = {}) = action {
-        val prepared = pending.value ?: return@action
+    fun install(compatibilityDomains: List<String>? = null, onInstalled: (InstalledPlugin) -> Unit = {}) = action {
+        var prepared = pending.value ?: return@action
+        if (compatibilityDomains != null) {
+            val reviewed = try {
+                manager.withCompatibilityDomains(prepared, compatibilityDomains)
+            } catch (error: SourceException) {
+                if (error.code != SourceErrorCode.PERMISSION_DENIED) throw error
+                invalidImportDomains.value = true
+                return@action
+            }
+            if (pending.value !== prepared) {
+                if (reviewed !== prepared) manager.discardPrepared(reviewed)
+                return@action
+            }
+            if (reviewed !== prepared) {
+                pending.value = reviewed
+                withContext(NonCancellable) { manager.discardPrepared(prepared) }
+                prepared = reviewed
+            }
+        }
         val installed = pendingUpdate.value?.let { updates.installReviewed(it) }
             ?: manager.install(prepared, approved = true)
         includePlayableFallbacks()
         pending.value = null
         pendingUpdate.value = null
+        invalidImportDomains.value = false
         editing.value?.takeIf { it.manifest.id == prepared.manifest.id }?.let {
             editing.value = manager.installed.value.find { installed -> installed.manifest.id == it.manifest.id }
         }
@@ -147,14 +243,42 @@ class SourceManagementViewModel @Inject constructor(
     }
     fun saveConfiguration(onSaved: () -> Unit = {}) = action {
         val plugin = editing.value ?: return@action
-        val values = configuration.value.toMap()
+        val values = if (plugin.manifest.compatibility == null) configuration.value.toMap() else {
+            val declaredKeys = plugin.manifest.config.map { it.key }.toSet()
+            configuration.value.filterKeys { it in declaredKeys }
+        }
         if (values != manager.configuration(plugin.manifest.id)) manager.configure(plugin.manifest.id, values)
         includePlayableFallbacks()
         resolver.invalidate()
         onSaved()
     }
-    fun webLogin(providerId: String) = action {
-        features.bind(providerId, "source-web-login:${java.util.UUID.randomUUID()}").webLogin()
+    fun saveCompatibilityDomains(plugin: InstalledPlugin, domains: List<String>, onSaved: () -> Unit) = action {
+        invalidCompatibilityDomains.value = false
+        val configured = try { manager.configureCompatibilityDomains(plugin, domains) }
+        catch (error: SourceException) {
+            if (error.code != SourceErrorCode.PERMISSION_DENIED) throw error
+            invalidCompatibilityDomains.value = true
+            return@action
+        }
+        if (editing.value?.manifest?.id == configured.manifest.id) editing.value = configured
+        resolver.invalidate()
+        onSaved()
+    }
+    fun useMusicFreeForSearch(plugin: InstalledPlugin) = action {
+        val provider = registry.provider(plugin.manifest.providerId) as? ScriptMusicProvider
+        if (provider == null || provider.manifest.compatibility != "musicfree" || SourceCapability.SEARCH !in provider.capabilities) {
+            throw SourceException(SourceErrorCode.UNAVAILABLE)
+        }
+        preferences.update { it.copy(preferredSearchProvider = provider.id) }
+    }
+    fun login(providerId: String, method: String, unavailableMessage: String? = null) = action {
+        try {
+            features.bind(providerId, "source-login:${java.util.UUID.randomUUID()}").login(method)
+        } catch (error: SourceException) {
+            if (error.code != SourceErrorCode.UNAVAILABLE || unavailableMessage == null) throw error
+            message.value = unavailableMessage
+            return@action
+        }
         includePlayableFallbacks()
         resolver.invalidate()
     }
@@ -191,7 +315,7 @@ class SourceManagementViewModel @Inject constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (version == fallbackOrderVersion) message.value = sourceErrorMessage((error as? SourceException)?.code)
+                if (version == fallbackOrderVersion) message.value = context.getString(sourceErrorResource((error as? SourceException)?.code))
             } finally {
                 if (version == fallbackOrderVersion) {
                     if (committed) stored?.let { savedFallbackOrder = it }
@@ -214,7 +338,7 @@ class SourceManagementViewModel @Inject constructor(
     fun chooseMatch(pending: PendingSourceMatch, candidate: MatchCandidate) = action {
         preferences.bind(pending.origin, candidate.track.ref)
         resolver.invalidate()
-        message.value = "已保存匹配，下次播放时生效"
+        message.value = context.getString(R.string.source_match_saved)
     }
 }
 
@@ -231,13 +355,18 @@ internal fun mergeFallbackOrder(saved: List<String>, reordered: List<String>): L
     return (saved.distinct().map { id -> if (id in visibleIds) visible[next++] else id } + visible.drop(next)).distinct()
 }
 
-internal fun sourceErrorMessage(code: SourceErrorCode?): String = when (code) {
-    SourceErrorCode.AUTH_REQUIRED, SourceErrorCode.AUTH_EXPIRED -> "音源需要重新登录或配置"
-    SourceErrorCode.TIMEOUT -> "音源请求超时"
-    SourceErrorCode.UNSUPPORTED -> "音源不支持此功能"
-    SourceErrorCode.MISSING_PROVIDER -> "音源已禁用或未安装"
-    SourceErrorCode.NOT_FOUND, SourceErrorCode.UNAVAILABLE -> "没有可用的音频资源"
-    SourceErrorCode.AMBIGUOUS_MATCH -> "请选择匹配的歌曲"
-    SourceErrorCode.INVALID_RESPONSE, SourceErrorCode.PLUGIN -> "插件格式、权限或返回数据无效"
-    else -> "操作失败，请检查音源配置或网络"
+@androidx.compose.runtime.Composable
+internal fun sourceErrorMessage(code: SourceErrorCode?): String =
+    androidx.compose.ui.res.stringResource(sourceErrorResource(code))
+
+@androidx.annotation.StringRes
+internal fun sourceErrorResource(code: SourceErrorCode?): Int = when (code) {
+    SourceErrorCode.AUTH_REQUIRED, SourceErrorCode.AUTH_EXPIRED -> R.string.source_auth_error
+    SourceErrorCode.TIMEOUT -> R.string.source_timeout_error
+    SourceErrorCode.UNSUPPORTED -> R.string.source_unsupported_error
+    SourceErrorCode.MISSING_PROVIDER -> R.string.source_missing_error
+    SourceErrorCode.NOT_FOUND, SourceErrorCode.UNAVAILABLE -> R.string.source_no_audio_error
+    SourceErrorCode.AMBIGUOUS_MATCH -> R.string.source_ambiguous_error
+    SourceErrorCode.INVALID_RESPONSE, SourceErrorCode.PLUGIN -> R.string.source_invalid_error
+    else -> R.string.source_generic_error
 }

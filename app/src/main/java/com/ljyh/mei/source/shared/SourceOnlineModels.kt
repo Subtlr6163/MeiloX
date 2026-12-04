@@ -29,15 +29,23 @@ data class OnlineAccountProfile(
     val hasVerifiedIdentity: Boolean = false,
     val providerId: String = ProviderIds.NETEASE,
     val instanceId: ProviderInstanceId = ProviderInstanceId(providerId),
+    val membership: SourceMembership? = null,
+    val membershipReported: Boolean = membership != null,
 ) {
+    fun withDetail(detail: OnlineAccountProfile?): OnlineAccountProfile {
+        if (detail == null || detail.ref != ref) return this
+        return if (membershipReported) detail.copy(membership = membership, membershipReported = true) else detail
+    }
+
     val ref: SourceAccountRef get() = SourceAccountRef(instanceId, ProviderAccountId(id))
     val artistRef: ArtistRef? get() = artistId?.let { ArtistRef(providerId, it) }
 }
-data class OnlineAccountDetail(val profile: OnlineAccountProfile, val level: Int, val listenSongs: Int?, val createDays: Int?)
+data class OnlineAccountDetail(val profile: OnlineAccountProfile, val level: Int?, val listenSongs: Int?, val createDays: Int?)
 data class OnlineAccountConnectionPage(val users: List<OnlineAccountProfile>, val hasMore: Boolean, val nextOffset: Int)
 data class OnlineAccountPlaylist(
     val id: String, val name: String, val coverUrl: String?, val trackCount: Int,
     val creatorId: String?, val creatorName: String?, val providerId: String = ProviderIds.NETEASE,
+    val isLikedPlaylist: Boolean = false,
 ) { val ref: PlaylistRef get() = PlaylistRef(providerId, id) }
 data class OnlineAccountSong(val track: Track, val playedAt: Long? = null) {
     val id: String get() = track.ref.trackId
@@ -48,13 +56,19 @@ data class OnlineAccountSong(val track: Track, val playedAt: Long? = null) {
     val durationMs: Long get() = track.durationMs
 }
 data class OnlineUserPlayRecord(val song: OnlineAccountSong, val playCount: Int?, val score: Int?)
+data class OnlineUserPlayRecordPage(
+    val records: List<OnlineUserPlayRecord>,
+    val date: String? = null,
+    val availableDates: List<String> = emptyList(),
+)
 
 data class OnlineCloudSong(
     val id: String, val name: String, val artist: String, val album: String, val coverUrl: String?,
     val durationMs: Long, val fileSize: Long, val bitrate: Int, val addTime: Long,
     val providerId: String = ProviderIds.NETEASE,
+    val trackId: String? = id,
 ) {
-    val track: Track get() = Track(TrackRef(providerId, id), name, listOf(SourceArtist(artist)), SourceAlbum(album), durationMs, coverUrl.orEmpty())
+    val track: Track? get() = trackId?.let { Track(TrackRef(providerId, it), name, listOf(SourceArtist(artist)), SourceAlbum(album), durationMs, coverUrl.orEmpty()) }
 }
 data class OnlineCloudPage(
     val songs: List<OnlineCloudSong>, val count: Int, val usedSize: Long, val maxSize: Long,
@@ -62,11 +76,15 @@ data class OnlineCloudPage(
 )
 
 data class OnlinePodcastHost(val id: String, val nickname: String, val avatarUrl: String?)
+internal const val VOICE_COLLECTION_KIND = "voiceCollection"
+
 data class OnlinePodcast(
     val id: String, val name: String, val picUrl: String?, val description: String?, val recommendation: String?,
     val categoryId: String?, val category: String?, val secondCategory: String?, val programCount: Int,
-    val subscriberCount: Long, val playCount: Long, val host: OnlinePodcastHost?, val isSubscribed: Boolean,
+    val subscriberCount: Long, val playCount: Long?, val host: OnlinePodcastHost?, val isSubscribed: Boolean,
     val feeType: Int?, val providerId: String = ProviderIds.NETEASE,
+    val isPrivate: Boolean = false,
+    val isVoiceCollection: Boolean = false,
 )
 data class OnlinePodcastCategory(val id: String, val name: String, val picUrl: String?)
 data class OnlinePodcastProgram(
@@ -83,7 +101,10 @@ data class OnlinePodcastProgram(
     ).toMediaMetadata().copy(isPodcast = true)
 }
 data class OnlinePodcastHome(val categories: List<OnlinePodcastCategory>, val featured: List<OnlinePodcast>, val personalized: List<OnlinePodcast>)
-data class OnlinePodcastPage(val podcasts: List<OnlinePodcast>, val hasMore: Boolean, val totalCount: Int, val fetchedCount: Int = podcasts.size)
+data class OnlinePodcastPage(
+    val podcasts: List<OnlinePodcast>, val hasMore: Boolean, val totalCount: Int,
+    val fetchedCount: Int = podcasts.size, val nextCursor: String? = null,
+)
 data class OnlinePodcastProgramPage(val programs: List<OnlinePodcastProgram>, val hasMore: Boolean, val totalCount: Int, val fetchedCount: Int = programs.size)
 data class OnlinePodcastDetail(val podcast: OnlinePodcast, val programs: List<OnlinePodcastProgram>, val hasMore: Boolean, val totalCount: Int, val nextOffset: Int = programs.size)
 

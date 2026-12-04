@@ -7,6 +7,7 @@ import io.github.neoruaa.glasmio.icons.*
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -126,13 +127,13 @@ internal val LocalLiquidTabScale = staticCompositionLocalOf { { 1f } }
 val CompactBottomControlIconSize = 28.dp
 
 /** Compact touch surface shared by the navigation material and the search control. */
-val CompactBottomControlSize = 48.dp
+val CompactBottomControlSize = 44.dp
 
 /** Resting height of the navigation material, excluding system insets. */
-val NavigationBarSurfaceHeight = 62.dp
+val NavigationBarSurfaceHeight = 58.dp
 
 private val ExpandedNavigationIconSize = 28.dp
-private val ExpandedNavigationItemHeight = 54.dp
+private val ExpandedNavigationItemHeight = 50.dp
 private val ExpandedNavigationItemMinWidth = 75.dp
 private val NavigationItemIconClearance = 4.dp
 
@@ -211,7 +212,7 @@ private fun <T> hasNativeShortTabs(items: List<GlasmioTabItem<T>>): Boolean {
         val maximumIntrinsicWidth = with(density) { 42.dp.toPx() }
         val symbolPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             typeface = android.graphics.Typeface.create(symbolTypeface, FontWeight.Medium.weight, false)
-            textSize = with(density) { 18.sp.toPx() }
+            textSize = with(density) { 16.sp.toPx() }
             fontFeatureSettings = "'ss16' 1"
         }
         items.all { item ->
@@ -242,6 +243,27 @@ private fun morphSurfaceWidthPx(
 
 private fun compactIndicatorVisibility(compactProgress: Float): Float {
     return (1f - compactProgress).coerceIn(0f, 1f)
+}
+
+internal fun navigationPlatterPressScale(
+    expandedWidth: Float,
+    expandedHeight: Float,
+    compactSize: Float,
+    compactProgress: Float,
+    pressProgress: Float,
+): Float {
+    fun liftPoints(shortDimension: Float, longDimension: Float): Float =
+        if (longDimension < 120f) 16f else 16f - 12f * ((shortDimension - 44f) / 116f).coerceIn(0f, 1f)
+
+    val expandedLength = maxOf(expandedWidth, expandedHeight)
+    val expandedLift = liftPoints(minOf(expandedWidth, expandedHeight), expandedLength)
+    val compactLift = liftPoints(compactSize, compactSize)
+    val progress = compactProgress.coerceIn(0f, 1f)
+    val liftProgress = progress * progress * (3f - 2f * progress)
+    // Normalize against the moving contour, including its overshoot, so the press
+    // displacement follows the same geometry on both sides of the endpoint.
+    val length = lerp(expandedLength, compactSize, compactProgress)
+    return navigationPressScale(length, lerp(expandedLift, compactLift, liftProgress), pressProgress)
 }
 
 internal fun compactIconLateProgress(compactProgress: Float): Float {
@@ -275,6 +297,26 @@ fun <T> GlasmioNavigationBar(
     onItemBoundsChanged: ((T, Rect) -> Unit)? = null,
     compactItem: GlasmioTabItem<T>? = null,
     onItemIconBoundsChanged: ((T, Rect) -> Unit)? = null,
+) = GlasmioNavigationBar(
+    items, selectedKey, onSelected, onReselect = null, onExpand, compactProgress, compactSize,
+    modifier, backdrop, onItemBoundsChanged, compactItem, onItemIconBoundsChanged,
+)
+
+/** [onReselect] handles taps and accessibility clicks on the already selected item. */
+@Composable
+fun <T> GlasmioNavigationBar(
+    items: List<GlasmioTabItem<T>>,
+    selectedKey: T,
+    onSelected: (T) -> Unit,
+    onReselect: ((T) -> Unit)?,
+    onExpand: () -> Unit,
+    compactProgress: State<Float>,
+    compactSize: Dp,
+    modifier: Modifier = Modifier,
+    backdrop: Backdrop = LocalGlassBackdrop.current,
+    onItemBoundsChanged: ((T, Rect) -> Unit)? = null,
+    compactItem: GlasmioTabItem<T>? = null,
+    onItemIconBoundsChanged: ((T, Rect) -> Unit)? = null,
 ) {
     require(items.isNotEmpty())
     val compactState = remember(compactProgress) {
@@ -287,6 +329,8 @@ fun <T> GlasmioNavigationBar(
         derivedStateOf { compactState.value > 0f }
     }
     val onSelectedState = rememberUpdatedState(onSelected)
+    val onReselectState = rememberUpdatedState(onReselect)
+    val currentSelectedKey = rememberUpdatedState(selectedKey)
     val stableOnSelected: (T) -> Unit = remember {
         { key -> onSelectedState.value(key) }
     }
@@ -414,6 +458,7 @@ fun <T> GlasmioNavigationBar(
 
         val selectionMotion = remember(animationScope, tabItems.size, isLtr, density.density, indicatorHeightPx) {
             var touchAnchor = 0f
+            var pressedIndex = -1
             fun settlePlatter() {
                 animationScope.launch { offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f)) }
             }
@@ -429,11 +474,12 @@ fun <T> GlasmioNavigationBar(
                     selectionPressOrigin.value = compactState.value < 0.05f
                     val geometry = currentExpandedTabs.value
                     val logicalX = logicalTouchX(position)
-                    val center = geometry.center(touchedIndex(logicalX).toFloat())
+                    pressedIndex = touchedIndex(logicalX)
+                    val center = geometry.center(pressedIndex.toFloat())
                     touchAnchor = ((logicalX - center) / geometry.widthPx).coerceIn(-0.5f, 0.5f)
                     moveTo(center, geometry.widthPx)
                 },
-                onDragStopped = { position ->
+                onDragStopped = { position, isTap ->
                     val compact = compactState.value >= 0.74f
                     val target = if (compact) selectedIndexState.value else touchedIndex(logicalTouchX(position))
                     val geometry = currentExpandedTabs.value
@@ -442,6 +488,8 @@ fun <T> GlasmioNavigationBar(
                         onExpandState.value()
                     } else if (target != selectedItemIndexState.value) {
                         stableOnSelected(tabItemsState.value[target].key)
+                    } else if (isTap && pressedIndex == target) {
+                        onReselectState.value?.invoke(tabItemsState.value[target].key)
                     }
                     settlePlatter()
                 },
@@ -465,7 +513,9 @@ fun <T> GlasmioNavigationBar(
             { key ->
                 selectionPressOrigin.value = compactState.value < 0.05f
                 selectionMotion.press()
-                stableOnSelected(key)
+                val reselect = onReselectState.value
+                if (key == currentSelectedKey.value && reselect != null) reselect(key)
+                else stableOnSelected(key)
                 selectionMotion.release()
             }
         }
@@ -553,14 +603,9 @@ fun <T> GlasmioNavigationBar(
             { (1f - compactState.value).coerceIn(0f, 1f) }
         }
         val pressProgressState = selectionMotion.pressProgressState
-        val platterPuff = remember { Animatable(0f, .001f) }
-        val flexWidth = if (compactMode) compactWidthPx else fullWidthPx
-        val flexHeight = with(density) { (if (compactMode) compactSize else NavigationBarSurfaceHeight).toPx() }
-        val flexShortDimension = minOf(flexWidth, flexHeight) / density.density
-        val flexLongDimension = maxOf(flexWidth, flexHeight) / density.density
-        val flexSizeProgress = if (flexLongDimension < 120f) 0f else ((flexShortDimension - 44f) / 116f).coerceIn(0f, 1f)
-        val flexSpringProgress = if (flexLongDimension < 120f) 0f else ((flexLongDimension - 44f) / 116f).coerceIn(0f, 1f)
-        val puffLiftPoints = 16f - 12f * flexSizeProgress
+        val expandedWidth = fullWidthPx / density.density
+        val platterLength = if (compactMode) compactSize.value else maxOf(expandedWidth, NavigationBarSurfaceHeight.value)
+        val flexSpringProgress = if (platterLength < 120f) 0f else ((platterLength - 44f) / 116f).coerceIn(0f, 1f)
         val puffPressSpring = remember(flexSpringProgress) {
             val response = .262 + (.314 - .262) * flexSpringProgress
             spring<Float>(.625f, (4.0 * PI * PI / (response * response)).toFloat(), .001f)
@@ -570,11 +615,14 @@ fun <T> GlasmioNavigationBar(
             spring<Float>(lerp(.375f, .6f, flexSpringProgress),
                 (4.0 * PI * PI / (response * response)).toFloat(), .001f)
         }
-        LaunchedEffect(interactiveHighlight.isPressed, puffPressSpring, puffReleaseSpring) {
-            val pressed = interactiveHighlight.isPressed
-            platterPuff.animateTo(if (pressed) 1f else 0f,
-                if (pressed) puffPressSpring else puffReleaseSpring)
-        }
+        // Keep the in-flight spring running when only the platter's layout changes.
+        val pressed = interactiveHighlight.isPressed
+        val platterPuff = animateFloatAsState(
+            targetValue = if (pressed) 1f else 0f,
+            animationSpec = if (pressed) puffPressSpring else puffReleaseSpring,
+            visibilityThreshold = .001f,
+            label = "Navigation platter press",
+        )
         val selectedIconColorFilterState: State<ColorFilter> = remember(
             compactState,
             selectionPressProgressState,
@@ -616,10 +664,15 @@ fun <T> GlasmioNavigationBar(
         val selectedContentLateScaleProvider: () -> Float = remember {
             { 1f }
         }
-        val panelPressScale = remember(platterPuff, puffLiftPoints, flexLongDimension) {
+        val panelPressScale = remember(platterPuff, compactProgress, expandedWidth, compactSize) {
             derivedStateOf {
-                // UIKit animates the platter's outermost layer independently from its lens.
-                1f + puffLiftPoints * platterPuff.value / flexLongDimension.coerceAtLeast(1f)
+                navigationPlatterPressScale(
+                    expandedWidth = expandedWidth,
+                    expandedHeight = NavigationBarSurfaceHeight.value,
+                    compactSize = compactSize.value,
+                    compactProgress = compactProgress.value,
+                    pressProgress = platterPuff.value,
+                )
             }
         }
         val pressLayerBlock: GraphicsLayerScope.() -> Unit = remember(panelPressScale) {
@@ -729,7 +782,7 @@ fun <T> GlasmioNavigationBar(
                     morphSurfaceWidthPx(fullWidthPx, compactWidthPx, progress).roundToInt(),
                 )
                 val height = constraints.constrainHeight(lerp(
-                    62.dp.toPx(),
+                    NavigationBarSurfaceHeight.toPx(),
                     compactSize.toPx(),
                     progress,
                 ).roundToInt())
@@ -1046,8 +1099,7 @@ fun <T> GlasmioNavigationBar(
             Box(
                 Modifier.then(surfaceSizeModifier)
                     .then(commonTransform)
-                    .then(interactiveHighlight.gestureModifier)
-                    .then(selectionMotion.modifier),
+                    .then(selectionMotion.gestureModifier(interactiveHighlight)),
             )
         }
         if (compactMode) CompositionLocalProvider(LocalViewConfiguration provides navigationViewConfiguration) {
@@ -1105,7 +1157,7 @@ fun <T> GlasmioNavigationBar(
                             backdrop = emptyBackdrop(),
                             shape = { ContinuousRoundedRectangle(8.dp) },
                             samplingScale = { _, _ -> 0.5f },
-                            effects = { warmupNativeSheetGlass(!isLight) },
+                            effects = { warmupNativeSheetGlass(!isLight, appearance.resolvedGlassDiffusion) },
                         ),
                 )
             }
@@ -1256,7 +1308,7 @@ private fun <T> NavigationTabContent(
         contentDescription = item.contentDescription,
         tint = if (selected) selectedIconTint ?: colors.accent else colors.content,
         size = ExpandedNavigationIconSize,
-        fontSize = 18.sp,
+        fontSize = 16.sp,
         weight = FontWeight.Medium,
         fontFeatureSettings = "'ss16' 1",
         fitGlyphToBounds = false,

@@ -1,12 +1,13 @@
 package com.ljyh.mei.ui.screen.source
 
 import com.ljyh.mei.ui.theme.SfProDisplay
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import com.ljyh.mei.ui.component.item.TrackMenuAnchorState
+import com.ljyh.mei.ui.component.item.rememberTrackMenuAnchorState
 import com.ljyh.mei.ui.component.item.trackPressViewport
 import com.ljyh.mei.ui.component.home.homeArtworkBorder
 import android.graphics.RenderEffect as AndroidRenderEffect
-import android.graphics.Shader
 import android.net.Uri
-import android.os.Build
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
@@ -31,7 +32,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.DisposableEffect
 import androidx.media3.common.util.UnstableApi
 import com.ljyh.mei.data.model.toMediaItem
-import com.ljyh.mei.data.model.supportsNeteaseSongActions
 import com.ljyh.mei.playback.queue.ListQueue
 import com.ljyh.mei.source.api.SourceFeedCard
 import com.ljyh.mei.source.api.SourceFeedTarget
@@ -40,6 +40,10 @@ import com.ljyh.mei.ui.local.LocalPlayerConnection
 import com.ljyh.mei.ui.screen.NavigationBuilder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import com.ljyh.mei.ui.screen.account.accountDestinations
+import com.ljyh.mei.ui.screen.account.observedAccountRevision
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.structuralEqualityPolicy
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import androidx.compose.foundation.layout.Arrangement
@@ -75,7 +79,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -93,8 +96,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +106,9 @@ import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import coil3.compose.AsyncImage
 import com.ljyh.mei.R
+import com.ljyh.mei.ui.component.AccountNameWithMembership
+import com.ljyh.mei.source.script.ScriptMusicProvider
+import com.ljyh.mei.source.script.supportsSourceQrLogin
 import com.ljyh.mei.constants.LibraryStyle
 import com.ljyh.mei.constants.LibraryStyleKey
 import com.ljyh.mei.constants.LibraryDefaultPageKey
@@ -130,7 +134,6 @@ import com.ljyh.mei.utils.TimeUtils.formatDuration
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.ui.GlasmioSearchBar
 import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
-import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdge
 import kotlinx.coroutines.delay
 import com.ljyh.mei.constants.HomeRowHorizontalPadding
 import com.ljyh.mei.constants.HomeSectionSpacing
@@ -186,9 +189,6 @@ import com.ljyh.mei.ui.screen.search.libraryProviders
 import com.ljyh.mei.ui.screen.playlist.component.TrackItemShimmer
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.swipeBackExcluded
-import io.github.neoruaa.glasmio.glass.GlasmioMenuAnchorState
-import io.github.neoruaa.glasmio.glass.createAnimatedBlurComposeRenderEffect
-import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.scaffold.GlasmioPullToRefreshBox
@@ -197,7 +197,8 @@ import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
 import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import io.github.neoruaa.glasmio.ui.GlasmioCard
-import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderCollapseState
+import com.ljyh.mei.ui.navigation.meiloxLargeTitleMotion
+import com.ljyh.mei.ui.navigation.rememberMeiloXTitleCollapseState
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
 import com.ljyh.mei.ui.screen.main.home.HomeShimmer
 
@@ -212,6 +213,7 @@ fun SourceFeedScreen(
     viewModel: SourceContentViewModel = hiltViewModel(key = "source-feed:${kind.name}:${providerId.orEmpty()}"),
 ) {
     val glassColors = LocalGlassColors.current
+    val emptyFeedText = stringResource(if (kind == FeedKind.HOME) R.string.source_empty_home else R.string.source_empty_discover)
     val context = LocalContext.current
     val player = LocalPlayerConnection.current
     val scope = rememberCoroutineScope()
@@ -221,7 +223,7 @@ fun SourceFeedScreen(
     val providers by viewModel.providers.collectAsState()
     var categoryId by rememberSaveable(kind, selectedId) { mutableStateOf(initialCategory) }
     val selection = remember(selectedId) { mutableStateOf<Pair<Track, Rect>?>(null) }
-    val trackMenuAnchor = rememberGlasmioMenuAnchorState()
+    val trackMenuAnchor = rememberTrackMenuAnchorState()
     val listState = rememberSaveable(kind, selectedId, categoryId, saver = LazyListState.Saver) { LazyListState() }
     val nav = LocalNavController.current
     val bottom = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
@@ -274,22 +276,24 @@ fun SourceFeedScreen(
     val greeting = remember { getGreeting() }
     val onOpenContent = remember(nav) { { ref: ContentRef -> navigateSourceContent(nav, ref) } }
     val onMoreTrack = remember(selection) { { track: Track, anchor: Rect -> selection.value = track to anchor } }
-    val currentOpenCard = rememberUpdatedState(::openCard)
+    // Local function references can compare equal even when their captured source or player changes.
+    val currentOpenCard = rememberUpdatedState<(SourceFeedCard) -> Unit> { card -> openCard(card) }
     val onActionCard = remember { { card: SourceFeedCard -> currentOpenCard.value(card) } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val feedMaxWidth = maxWidth
         val device = rememberDeviceInfo()
         val discoverColumns = if (device.isTablet) ((maxWidth - 20.dp) / 176.dp).toInt().coerceAtLeast(1) else 2
         val refreshing = state.providerId == selectedId && state.refreshing
-        val collapseState = rememberGlasmioHeaderCollapseState(listState)
+        val showHomeShimmer = kind == FeedKind.HOME && (state.providerId != selectedId || state.loading && state.sections.isEmpty())
+        val showsLargeTitle = !device.isLandscape
+        val collapseState = rememberMeiloXTitleCollapseState(listState, showsLargeTitle)
         val scrollEdgeState = rememberGlasmioHeaderScrollEdgeState(listState)
-        val collapseProvider = remember(device.isLandscape, collapseState) {
-            if (device.isLandscape) ({ 1f }) else ({ collapseState.value })
-        }
+        val collapseProvider = remember(collapseState) { { collapseState.value } }
         val scrollEdgeProvider = remember(scrollEdgeState) { { scrollEdgeState.value } }
         registerMeiloXNavigationViewport(listState)
         MeiloXPinnedPage(
             title = title,
+            scrollBarState = if (showHomeShimmer) null else listState,
             onNavigateBack = if (isNavigationTab) null else ({ nav.navigateUp() }),
             bottomPadding = bottom,
             collapseProgressProvider = collapseProvider,
@@ -297,10 +301,10 @@ fun SourceFeedScreen(
             backgroundColor = if (glassColors.isDark) glassColors.groupedBackground else Color.White,
             actions = {
                 listOfNotNull(
-                    if (providerId == null) sourceOptionsHeaderAction("source-feed-provider", "music.note.list", "切换音源", selectedId,
+                    if (providerId == null) sourceOptionsHeaderAction("source-feed-provider", "music.note.list", stringResource(R.string.source_choose), selectedId,
                         choices.map { it.id to it.displayName }, viewModel::selectProvider) else null,
                     if (kind != FeedKind.DISCOVER && categories.isNotEmpty()) sourceOptionsHeaderAction(
-                        "source-feed-category", "line.3.horizontal.decrease", "内容分类", categoryId ?: categories.first().id,
+                        "source-feed-category", "line.3.horizontal.decrease", stringResource(R.string.source_feed_categories), categoryId ?: categories.first().id,
                         categories.map { it.id to it.title },
                         { categoryId = it.takeIf(String::isNotEmpty) },
                     ) else null,
@@ -314,7 +318,7 @@ fun SourceFeedScreen(
                 indicatorPadding = glasmioHorizontalContentPadding(PaddingValues(top = padding.calculateTopPadding())),
                 onRefresh = { viewModel.refreshOnPull(feedRequest, selectedId) },
             ) {
-                if (kind == FeedKind.HOME && (state.providerId != selectedId || state.loading && state.sections.isEmpty())) {
+                if (showHomeShimmer) {
                     HomeShimmer(PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + HomeSectionSpacing))
                 } else LazyColumn(
                     state = listState,
@@ -325,23 +329,13 @@ fun SourceFeedScreen(
                     )),
                     verticalArrangement = Arrangement.spacedBy(if (kind == FeedKind.DISCOVER) 16.dp else HomeSectionSpacing),
                 ) {
-                    if (!device.isLandscape) item("source-feed-title") {
-                        Text(title, style = IosTypography.largeTitle, color = glassColors.content,
-                            modifier = if (kind == FeedKind.HOME) Modifier.graphicsLayer {
-                                val collapse = collapseState.value.coerceIn(0f, 1f)
-                                alpha = 1f - collapse
-                                scaleX = 1f - .04f * collapse
-                                scaleY = scaleX
-                                transformOrigin = TransformOrigin(0f, .5f)
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    val blurPx = 6.dp.toPx() * collapse
-                                    clip = blurPx >= 0.5f
-                                    renderEffect = if (blurPx >= 0.5f) {
-                                        createAnimatedBlurComposeRenderEffect(blurPx, Shader.TileMode.CLAMP, size)
-                                    } else null
-                                }
-                            }.padding(horizontal = 16.dp)
-                                else Modifier.offset(y = (-10).dp).padding(horizontal = 16.dp, vertical = 6.dp))
+                    if (showsLargeTitle) item("source-feed-title") {
+                        val titlePlacement = if (kind == FeedKind.HOME) Modifier.padding(horizontal = 16.dp)
+                            else Modifier.offset(y = (-10).dp).padding(horizontal = 16.dp, vertical = 6.dp)
+                        Text(
+                            title, style = IosTypography.largeTitle, color = glassColors.content,
+                            modifier = Modifier.meiloxLargeTitleMotion(collapseState).then(titlePlacement),
+                        )
                     }
                     if (kind == FeedKind.DISCOVER && categories.isNotEmpty()) item("source-feed-categories") {
                         LazyRow(Modifier.fillMaxWidth().glasmioHorizontalEdgeToEdge().swipeBackExcluded(), contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = 16.dp)),
@@ -361,7 +355,7 @@ fun SourceFeedScreen(
                     if (state.providerId == selectedId) {
                         if (kind == FeedKind.DISCOVER) {
                             sourceDiscoverItems(state.sections, discoverColumns, !device.isTablet, { navigateSourceContent(nav, it) }, play,
-                                { track, anchor -> selection.value = track to anchor }, ::openCard, loadingCard, trackMenuAnchor)
+                                { track, anchor -> selection.value = track to anchor }, onActionCard, loadingCard, trackMenuAnchor)
                         } else state.sections.forEachIndexed { index, section ->
                             item(key = "source-feed:${state.providerId}:${section.id}") {
                                 val resolvedSection = remember(section, index, greeting) {
@@ -381,7 +375,7 @@ fun SourceFeedScreen(
                             }
                         }
                         sourceBrowseStatus(state, state.sections.sumOf { if (it.cards.isNotEmpty()) it.cards.size else it.items.size },
-                            emptyText = if (kind == FeedKind.HOME) "暂无推荐内容" else "暂无发现内容",
+                            emptyText = emptyFeedText,
                             horizontalPadding = HomeRowHorizontalPadding,
                             onRetry = viewModel::refresh, onLoadMore = viewModel::loadMore,
                             onConfigure = { openSourceConfiguration(viewModel.pluginId(), nav) },
@@ -404,7 +398,7 @@ internal fun SourceFeedSectionContent(
     onAction: (SourceFeedCard) -> Unit = {},
     loadingCard: String? = null,
     homeTrackRows: Boolean = false,
-    menuAnchorState: GlasmioMenuAnchorState? = null,
+    menuAnchorState: TrackMenuAnchorState? = null,
     availableWidth: Dp = Dp.Unspecified,
 ) {
     val device = rememberDeviceInfo()
@@ -579,7 +573,7 @@ private fun LazyListScope.sourceDiscoverItems(
     sections: List<SourceFeedSection>, columns: Int, featured: Boolean,
     onOpen: (ContentRef) -> Unit, onPlay: (List<Track>, Int) -> Unit, onMore: (Track, Rect) -> Unit,
     onAction: (SourceFeedCard) -> Unit, loadingCard: String?,
-    menuAnchorState: GlasmioMenuAnchorState,
+    menuAnchorState: TrackMenuAnchorState,
 ) {
     sections.forEachIndexed { sectionIndex, section ->
         if (section.cards.isNotEmpty()) {
@@ -700,8 +694,7 @@ fun SourceLibraryScreen(
     val hasHistory = preferences?.get(ListeningHistoryEnabledKey) != false
     val sourceFeatures = (provider as? SourceFeatureCapability)?.features.orEmpty()
     val hasRadio = "personalRadio" in sourceFeatures["discovery"].orEmpty()
-    val hasListeningRank = "userPlayRecords" in sourceFeatures["stats"].orEmpty() &&
-        "accountDetail" in sourceFeatures["account"].orEmpty()
+    val hasListeningRank = Screen.AccountListeningRank in accountDestinations(selectedId, featureRoutes, sourceFeatures)
     val player = LocalPlayerConnection.current
     val overviewPages = remember(corePages, style, hasPodcasts, hasCloud, hasHistory) {
         LibraryPage.entries.filter { it in corePages ||
@@ -732,7 +725,7 @@ fun SourceLibraryScreen(
     val createdState = resolvedCreatedViewModel?.state?.collectAsState()?.value
     val listState = rememberSaveable(selectedId, page, showArtists, saver = LazyListState.Saver) { LazyListState() }
     val nav = LocalNavController.current
-    fun openPage(value: LibraryPage) {
+    val openPage: (LibraryPage) -> Unit = { value ->
         if (style == LibraryStyle.Default && category == null) selectedPage = value
         else Screen.LibraryCategory.navigate(nav) { addPath(value.name) }
     }
@@ -745,7 +738,7 @@ fun SourceLibraryScreen(
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var searchActive by rememberSaveable { mutableStateOf(false) }
     val selection = remember(selectedId, collection) { mutableStateOf<Pair<Track, Rect>?>(null) }
-    val trackMenuAnchor = rememberGlasmioMenuAnchorState()
+    val trackMenuAnchor = rememberTrackMenuAnchorState()
     val focus = LocalFocusManager.current
     val play = rememberSourceQueuePlayer("source-library:$selectedId:${collection.name}", libraryCollectionTitle(collection),
         viewModel = viewModel, queueRequest = SourceContentRequest.Library(collection, selectedId))
@@ -783,7 +776,7 @@ fun SourceLibraryScreen(
             horizontalContentPadding = 6.dp, largeTitleHorizontalPadding = 14.dp,
             verticalArrangement = Arrangement.spacedBy(0.dp), backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
             onNavigateBack = if (isNavigationTab) null else ({ nav.navigateUp() }), actions = { listOfNotNull(
-                sourceOptionsHeaderAction("source-library-provider", "music.note.list", "切换音源", selectedId, choices.map { it.id to it.displayName }, viewModel::selectProvider),
+                sourceOptionsHeaderAction("source-library-provider", "music.note.list", stringResource(R.string.source_choose), selectedId, choices.map { it.id to it.displayName }, viewModel::selectProvider),
                 if (isNavigationTab) globalProfileHeaderAction() else null) }) {
             overviewPages.forEachIndexed { index, pageItem -> item("source-library-category:${pageItem.name}") {
                 GlasmioListRow(title = stringResource(pageItem.titleRes), leading = { SfIcon(pageItem.symbol, null, tint = colors.accent) },
@@ -796,13 +789,11 @@ fun SourceLibraryScreen(
         return
     }
     if (page == LibraryPage.Downloads && !showArtists) {
-        LibraryDownloadsPage(isNavigationTab, category != null, pages, ::openPage, listState, tabPosition)
+        LibraryDownloadsPage(isNavigationTab, category != null, pages, openPage, listState, tabPosition)
         return
     }
     val revisionFlow = (provider as? AccountRevisionCapability)?.accountRevision
-    val accountRevision = androidx.compose.runtime.key(provider) {
-        revisionFlow?.collectAsState(initial = (revisionFlow as? kotlinx.coroutines.flow.StateFlow<String?>)?.value)?.value
-    }
+    val accountRevision = revisionFlow.observedAccountRevision()
     val requiresSignIn = provider?.status == SourceStatus.NEEDS_CONFIGURATION ||
         listOfNotNull(state.takeIf { hasCoreCollection }, createdState?.takeIf { needsCreated }).any { loaded ->
             loaded.providerId == selectedId && loaded.providerVersion == provider?.version &&
@@ -815,7 +806,7 @@ fun SourceLibraryScreen(
         MeiloXPinnedListPage(title = title, bottomPadding = bottom,
             onNavigateBack = if (showArtists) ({ showArtists = false }) else if (isNavigationTab) null else ({ nav.navigateUp() }),
             actions = { listOfNotNull(
-                sourceOptionsHeaderAction("source-library-provider", "music.note.list", "切换音源", selectedId,
+                sourceOptionsHeaderAction("source-library-provider", "music.note.list", stringResource(R.string.source_choose), selectedId,
                     choices.map { it.id to it.displayName }, viewModel::selectProvider),
                 if (isNavigationTab) globalProfileHeaderAction() else null) }) {
             if (category == null) item("signed-out-downloads") {
@@ -864,10 +855,8 @@ fun SourceLibraryScreen(
     val historyState = historyViewModel?.state?.collectAsState()?.value ?: HistoryUiState()
     val ownState = if (!hasCoreCollection) SourceContentState(providerId = selectedId)
         else state.takeIf { it.providerId == selectedId } ?: SourceContentState(providerId = selectedId, loading = true)
-    val playingLikedTrack = if (selectedId == ProviderIds.NETEASE && hasCoreCollection &&
-        page == LibraryPage.Songs && !showArtists) {
-        player?.mediaMetadata?.collectAsState()?.value?.takeIf { it.supportsNeteaseSongActions }?.trackRef
-    } else null
+    val canLocateLikedTrack = selectedId == ProviderIds.NETEASE && hasCoreCollection &&
+        page == LibraryPage.Songs && !showArtists
     val extra = createdState?.takeIf { needsCreated && it.providerId == selectedId }
     val displayed = remember(page, showArtists, playlistFilter, collection, ownState.items, extra?.items) {
         if (page == LibraryPage.Playlists && !showArtists) when (playlistFilter) {
@@ -890,7 +879,14 @@ fun SourceLibraryScreen(
         filtered.mapNotNull { (it as? SourceItem.TrackItem)?.track }
     }
     val currentFilteredTracks = rememberUpdatedState(filteredTracks)
-    val currentPlayVisible = rememberUpdatedState<((List<Track>, Int, Boolean) -> Unit)>(::playVisible)
+    val playingMetadata = player?.mediaMetadata?.collectAsStateWithLifecycle()
+    val playingTrack = remember(playingMetadata) {
+        derivedStateOf(structuralEqualityPolicy()) { playingMetadata?.value?.trackRef }
+    }
+    // Local function references can compare equal even when their captured source queue changes.
+    val currentPlayVisible = rememberUpdatedState<(List<Track>, Int, Boolean) -> Unit> { tracks, index, randomStart ->
+        playVisible(tracks, index, randomStart)
+    }
     val rowPaddingModifier = remember(landscape) { Modifier.padding(horizontal = if (landscape) 0.dp else 4.dp) }
     val lastFilteredRef = filtered.lastOrNull()?.ref
     val combined = ownState.copy(items = displayed, loading = ownState.loading || extra?.loading == true,
@@ -917,7 +913,8 @@ fun SourceLibraryScreen(
                 val podcastsRefreshing = podcastViewModel?.let {
                     it.selectTab(PodcastTab.Subscriptions)
                     it.refresh()
-                    it.state.value.isSubscriptionsLoading
+                    val podcastStatus = it.state.value
+                    podcastStatus.isSubscriptionsLoading || podcastStatus.isCreatedPodcastsLoading
                 } == true
                 coreRefreshing || createdRefreshing || podcastsRefreshing
             }
@@ -931,13 +928,14 @@ fun SourceLibraryScreen(
     LaunchedEffect(query.text, ownState.nextCursor, extra?.nextCursor, combined.loading) {
         if (query.text.isNotBlank() && !combined.loading && combined.error == null && combined.hasMore) { delay(250); more() }
     }
-    val collapseDistance = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }
-    val collapseState = remember(listState, collapseDistance) { derivedStateOf { if (listState.firstVisibleItemIndex > 0) 1f else (listState.firstVisibleItemScrollOffset / collapseDistance).coerceIn(0f, 1f) } }
+    val showsLargeTitle = !landscape
+    val collapseState = rememberMeiloXTitleCollapseState(listState, showsLargeTitle)
     val scrollEdgeState = rememberGlasmioHeaderScrollEdgeState(listState)
     val collapseProvider = remember(collapseState) { { collapseState.value } }
     val scrollEdgeProvider = remember(scrollEdgeState) { { scrollEdgeState.value } }
     val collectionLoading = combined.loading || ownState.refreshing || extra?.refreshing == true || podcastState?.isSubscriptionsLoading == true ||
-        podcastState?.isLoadingMoreSubscriptions == true || cloudState?.isLoading == true ||
+        podcastState?.isLoadingMoreSubscriptions == true || podcastState?.isCreatedPodcastsLoading == true ||
+        podcastState?.isLoadingMoreCreatedPodcasts == true || cloudState?.isLoading == true ||
         cloudState?.isLoadingMore == true || historyState.isRefreshing
     var pullRefreshing by remember(page, collection, featureOwner) { mutableStateOf(false) }
     LaunchedEffect(pullRefreshing, collectionLoading) {
@@ -971,13 +969,14 @@ fun SourceLibraryScreen(
     }
     registerMeiloXNavigationViewport(listState)
     MeiloXPinnedPage(title = title, bottomPadding = bottom, collapseProgressProvider = collapseProvider,
+        scrollBarState = listState,
         topBarBlurProgressProvider = scrollEdgeProvider,
         onNavigateBack = if (showArtists) ({ showArtists = false }) else if (isNavigationTab) null else ({ nav.navigateUp() }),
         actions = { listOfNotNull(
-            sourceOptionsHeaderAction("source-library-provider", "music.note.list", "切换音源", selectedId, choices.map { it.id to it.displayName }, viewModel::selectProvider),
+            sourceOptionsHeaderAction("source-library-provider", "music.note.list", stringResource(R.string.source_choose), selectedId, choices.map { it.id to it.displayName }, viewModel::selectProvider),
             if (LibraryCollection.FOLLOWED_ARTISTS in available && !showArtists) sourceOptionsHeaderAction("source-library-more", "line.3.horizontal.decrease", "媒体库分类", "", listOf("artists" to "关注歌手"), { showArtists = true }) else null,
             if (page == LibraryPage.Playlists && PlaylistEditAction.CREATE in (provider as? PlaylistEditCapability)?.playlistEditActions.orEmpty()) meiloxHeaderAction("source-library-create", "新建歌单", { navigateSourcePlaylistEditor(nav, selectedId) }) { SfIcon("plus", null) } else null,
-            if (page == LibraryPage.Cloud && cloudViewModel != null) meiloxHeaderAction("source-library-upload", stringResource(R.string.cloud_upload),
+            if (page == LibraryPage.Cloud && cloudViewModel != null && cloudState?.canUpload == true) meiloxHeaderAction("source-library-upload", stringResource(R.string.cloud_upload),
                 { cloudViewModel.upload() }, enabled = cloudState?.isUploading != true) { SfIcon("arrow.up.circle.fill", null) } else null,
             if (page == LibraryPage.History && historyState.canClearLocalHistory && historyViewModel != null)
                 meiloxHeaderAction("source-library-clear-history", stringResource(R.string.clear_history), historyViewModel::clearHistory) { SfIcon("trash", null) } else null,
@@ -1000,14 +999,19 @@ fun SourceLibraryScreen(
                     start = if (landscape) 32.dp else 16.dp, end = if (landscape) 32.dp else 16.dp,
                     top = contentPadding.calculateTopPadding() + if (landscape) LandscapeSearchTopAdjustment else 0.dp,
                     bottom = contentPadding.calculateBottomPadding())), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                    if (!landscape) item("source-library-large-title") { Text(title, style = IosTypography.largeTitle, color = colors.content,
-                        modifier = Modifier.offset(y = (-10).dp).padding(vertical = 6.dp).padding(bottom = 12.dp)) }
+                    if (showsLargeTitle) item("source-library-large-title") {
+                        Text(
+                            title, style = IosTypography.largeTitle, color = colors.content,
+                            modifier = Modifier.meiloxLargeTitleMotion(collapseState)
+                                .offset(y = (-10).dp).padding(vertical = 6.dp).padding(bottom = 12.dp),
+                        )
+                    }
                     item("source-library-search") { GlasmioSearchBar(query = query, onQueryChange = { query = it }, active = searchActive,
                         onActiveChange = { searchActive = it }, onClose = { query = TextFieldValue(); searchActive = false },
                         placeholder = stringResource(R.string.search_bar_search), closeContentDescription = stringResource(R.string.cancel),
                         onSearch = { focus.clearFocus() }, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) }
                     if (category == null && !showArtists) item("source-library-pages") { GlasmioSegmentedControl(
-                        items = pages.map { it to stringResource(it.titleRes) }, selected = page, onSelected = ::openPage,
+                        items = pages.map { it to stringResource(it.titleRes) }, selected = page, onSelected = openPage,
                         positionAnimation = tabPosition, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) }
                     if (page == LibraryPage.Playlists && !showArtists) item("source-library-filter") { GlasmioSegmentedControl(
                         items = listOf("all" to stringResource(R.string.library_filter_all), "created" to stringResource(R.string.library_filter_created), "saved" to stringResource(R.string.library_filter_subscribed)),
@@ -1070,21 +1074,25 @@ fun SourceLibraryScreen(
                                 val detailText = remember(landscape, item.track.durationMs) {
                                     if (landscape) formatDuration(item.track.durationMs) else ""
                                 }
-                                val onTrackClick = remember(item.track) {
+                                val trackRef = item.ref
+                                val onTrackClick = remember(trackRef) {
                                     {
                                         val tracks = currentFilteredTracks.value
-                                        val idx = tracks.indexOf(item.track)
+                                        val idx = tracks.indexOfFirst { it.ref == trackRef }
                                         if (idx >= 0) currentPlayVisible.value(tracks, idx, false)
                                     }
                                 }
                                 val onTrackMore = remember(item.track, selection) {
                                     { rect: Rect -> selection.value = item.track to rect }
                                 }
+                                val isCurrentTrack by remember(playingTrack, trackRef) {
+                                    derivedStateOf(structuralEqualityPolicy()) { playingTrack.value == trackRef }
+                                }
                                 CompositionLocalProvider(LocalLibraryShareArtwork provides artwork) {
                                     LandscapeMediaRow(modifier = rowPaddingModifier, landscape = landscape,
                                         image = item.artworkUrl, title = item.title, artist = artistText,
                                         detail = detailText, album = item.track.album.title,
-                                        isCurrentTrack = item.ref == playingLikedTrack, fullWidthTrackPress = true,
+                                        isCurrentTrack = isCurrentTrack, fullWidthTrackPress = true,
                                         favorite = true, showDivider = item.ref != lastFilteredRef,
                                         copyNamesOnLongPress = true,
                                         onClick = onTrackClick,
@@ -1116,9 +1124,9 @@ fun SourceLibraryScreen(
 
                 }
             }
-            if (playingLikedTrack != null && !searchActive && query.text.isBlank() && filtered.isNotEmpty()) {
+            if (canLocateLikedTrack && !searchActive && query.text.isBlank() && filtered.isNotEmpty()) {
                 SourceTrackLocateButton(
-                    viewModel, libraryRequest, ownState, playingLikedTrack, listState,
+                    viewModel, libraryRequest, ownState, listState,
                     // Search, play actions, divider, and the optional title and page tabs.
                     leadingItems = 3 + (if (landscape) 0 else 1) + (if (category == null) 1 else 0),
                     modifier = Modifier.align(Alignment.BottomEnd),
@@ -1181,23 +1189,25 @@ fun SourceAccountScreen(
     ) {
         item("source-account-profile") {
             GlasmioGroupedList {
-                GlasmioListRow(
-                    title = account?.displayName ?: when {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val avatar = account?.avatarUrl
+                    if (avatar.isNullOrBlank()) {
+                        SfIcon("person.crop.circle.fill", null, size = 40.dp, tint = LocalGlassColors.current.secondaryContent)
+                    } else {
+                        AsyncImage(avatar, null, modifier = Modifier.size(40.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                    }
+                    val name = account?.displayName ?: when {
                         state.loading || state.providerId != providerId -> "正在加载"
                         state.error != null && state.error != SourceErrorCode.AUTH_REQUIRED && state.error != SourceErrorCode.AUTH_EXPIRED ->
                             provider?.displayName ?: "音源账号"
                         else -> "未登录"
-                    },
-                    showTopSeparator = false,
-                    showDisclosure = false,
-                    leading = {
-                        Box(Modifier.size(56.dp).clip(CircleShape), contentAlignment = Alignment.Center) {
-                            if (account?.avatarUrl.isNullOrBlank()) SfIcon("person.crop.circle.fill", null, size = 50.dp,
-                                tint = LocalGlassColors.current.secondaryContent)
-                            else AsyncImage(account?.avatarUrl.orEmpty(), null, modifier = Modifier.size(56.dp), contentScale = ContentScale.Crop)
-                        }
-                    },
-                )
+                    }
+                    AccountNameWithMembership(name, account?.membership)
+                }
             }
         }
         if (state.providerId == providerId && state.loading) item("source-account-loading") { SourceBrowseLoading() }
@@ -1213,9 +1223,23 @@ fun SourceAccountScreen(
             GlasmioGroupedList {
                 GlasmioListRow(title = "配置音源", systemName = "slider.horizontal.3", showTopSeparator = false,
                     onClick = { openSourceConfiguration(pluginId, nav) })
-                if ("webLogin" in (provider as? SourceFeatureCapability)?.features?.get("login").orEmpty()) {
-                    GlasmioListRow(title = "网页登录", systemName = "globe", enabled = !busy,
-                        onClick = { viewModel.webLogin(providerId) })
+                val loginActions = (provider as? SourceFeatureCapability)?.features?.get("login").orEmpty()
+                val wechat = "wechatWebLogin" in loginActions
+                if ("appQrLogin" in loginActions) {
+                    GlasmioListRow(title = stringResource(R.string.source_login_qr), systemName = "qrcode", enabled = !busy,
+                        onClick = { viewModel.login(providerId, "appQrLogin") })
+                } else if (supportsSourceQrLogin(loginActions)) {
+                    SourceQrLoginRow(provider as? ScriptMusicProvider, viewModel.features, !busy, onAuthenticated = viewModel::refresh)
+                }
+                if ("webLogin" in loginActions) {
+                    GlasmioListRow(title = if (wechat) stringResource(R.string.source_login_qq) else "网页登录",
+                        systemName = "globe", enabled = !busy,
+                        onClick = { viewModel.login(providerId, "webLogin") })
+                }
+                if (wechat) {
+                    GlasmioListRow(title = stringResource(R.string.source_login_wechat),
+                        systemName = "qrcode", enabled = !busy,
+                        onClick = { viewModel.login(providerId, "wechatWebLogin") })
                 }
                 if (account != null && pluginId != null) GlasmioListRow(title = "退出登录", systemName = "rectangle.portrait.and.arrow.right",
                     enabled = !busy, showDisclosure = false, onClick = { viewModel.signOut(providerId) })
@@ -1273,7 +1297,7 @@ private fun LazyListScope.sourceBrowseStatus(
 @Composable
 private fun SourceBrowseLoading() {
     Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(modifier = Modifier.size(24.dp), color = LocalGlassColors.current.accent, strokeWidth = 2.dp)
+        MeiloXProgressIndicator(size = 24.dp, color = LocalGlassColors.current.accent)
     }
 }
 
@@ -1289,8 +1313,8 @@ private fun SourceTrackBrowseLoading() {
 @Composable
 private fun SourceBrowseScrollRequests(listState: LazyListState) {
     val nav = LocalNavController.current
-    val owner = com.ljyh.mei.ui.screen.playlist.component.LocalPlaylistLocateOwner.current
-    val entry = nav.currentBackStackEntry?.takeIf { owner == null || it.route == owner }
+    val entry = com.ljyh.mei.ui.navigation.LocalMeiRoute.current?.let(nav::backStackEntry)
+        ?: nav.currentBackStackEntry
     val scrollToTop by entry?.savedStateHandle?.getStateFlow("scrollToTop", false)?.collectAsState(initial = false)
         ?: remember { mutableStateOf(false) }
     LaunchedEffect(scrollToTop, listState) {

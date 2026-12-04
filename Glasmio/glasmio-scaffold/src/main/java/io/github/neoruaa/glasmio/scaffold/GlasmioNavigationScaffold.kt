@@ -4,6 +4,7 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
@@ -14,6 +15,8 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.LayerOutsets
 import androidx.compose.ui.graphics.graphicsLayer
@@ -474,24 +477,30 @@ private fun GlasmioTopNavigationSlot(
         // side actions make that unsafe, clamp only the centered origin to the
         // remaining safe interval; do not center it inside the whole asymmetric
         // interval, which would push it much farther than the actions require.
-        val centeredOriginPx = (with(density) { maxWidth.toPx() } - renderedWidthPx) / 2f
-        val maxOriginPx = (with(density) { maxWidth.toPx() } - endBound - renderedWidthPx).coerceAtLeast(startBound)
+        val viewportWidthPx = with(density) { maxWidth.toPx() }
+        val centeredOriginPx = (viewportWidthPx - renderedWidthPx) / 2f
+        val maxOriginPx = (viewportWidthPx - endBound - renderedWidthPx).coerceAtLeast(startBound)
         val originPx = centeredOriginPx.coerceIn(startBound, maxOriginPx)
-        val presentedOrigin = animateFloatAsState(
-            targetValue = originPx,
+        val presentedCenter = animateFloatAsState(
+            targetValue = originPx + renderedWidthPx / 2f,
             animationSpec = GlasmioHeaderCollapseDefaults.Spring,
-            label = "TopTabsOrigin",
+            label = "TopTabsCenter",
         )
-        val availableWidth = with(density) { renderedWidthPx.toDp() }
+        val presentedWidth by animateFloatAsState(
+            targetValue = renderedWidthPx,
+            animationSpec = GlasmioHeaderCollapseDefaults.Spring,
+            label = "TopTabsWidth",
+        )
+        val widthPx = presentedWidth.coerceIn(0f, viewportWidthPx)
+        val availableWidth = with(density) { widthPx.toDp() }
         if (availableWidth >= 44.dp) {
             CompositionLocalProvider(LocalGlasmioTabBarPresentation provides
                 (adaptive?.tabPresentation ?: LocalGlasmioTabBarPresentation.current)) {
                 Box(
                     Modifier.fillMaxHeight()
                         .width(availableWidth)
-                        // Read the spring during placement so sliding the tabs does not
-                        // recompose the page or rebuild its glass/content layers.
-                        .offset { IntOffset(presentedOrigin.value.roundToInt(), 0) },
+                        // Keep width changes centered on the presented position.
+                        .offset { IntOffset((presentedCenter.value - widthPx / 2f).roundToInt(), 0) },
                     contentAlignment = Alignment.Center,
                 ) {
                     content(availableWidth)
@@ -543,7 +552,37 @@ fun GlasmioPageBody(
     backdrop: LayerBackdrop? = null,
     background: (@Composable BoxScope.() -> Unit)? = null,
     content: @Composable BoxScope.(PaddingValues) -> Unit,
+) = GlasmioPageBody(
+    contentPadding = contentPadding,
+    scrollBarState = null,
+    topBarBlurProgress = topBarBlurProgress,
+    modifier = modifier,
+    backgroundColor = backgroundColor,
+    backgroundBrush = backgroundBrush,
+    backdrop = backdrop,
+    background = background,
+    content = content,
+)
+
+/**
+ * Bind [scrollBarState] to the body's actual vertical list, grid or scrollable column. The track
+ * follows this page through navigation and uses the vertical [contentPadding] to clear its bars.
+ * Pass [reverseScrolling] for a column using `verticalScroll(reverseScrolling = true)`.
+ */
+@Composable
+fun GlasmioPageBody(
+    contentPadding: PaddingValues,
+    scrollBarState: ScrollableState?,
+    topBarBlurProgress: () -> Float = { 0f },
+    modifier: Modifier = Modifier,
+    backgroundColor: Color = LocalGlassColors.current.groupedBackground,
+    backgroundBrush: Brush? = null,
+    backdrop: LayerBackdrop? = null,
+    background: (@Composable BoxScope.() -> Unit)? = null,
+    reverseScrolling: Boolean = false,
+    content: @Composable BoxScope.(PaddingValues) -> Unit,
 ) {
+    val enclosingScrollBar = LocalPageScrollBarState.current
     val appearance = LocalGlassAppearance.current
     val headerTop = WindowInsets.glasmioPageHeaderInsets.asPaddingValues().calculateTopPadding()
     val headerHeight = headerTop + 62.dp
@@ -573,8 +612,10 @@ fun GlasmioPageBody(
             ) {
                 GlasmioOverscrollHost {
                     Box(Modifier.fillMaxSize()
-                        .windowInsetsPadding(glasmioPageHorizontalInsets().add(LocalGlasmioSidebarInsets.current))) {
-                        content(contentPadding)
+                        .windowInsetsPadding(glasmioPageHorizontalInsets(includeSidebar = true))) {
+                        CompositionLocalProvider(LocalPageScrollBarState provides (scrollBarState ?: enclosingScrollBar)) {
+                            content(contentPadding)
+                        }
                     }
                 }
             }
@@ -587,6 +628,9 @@ fun GlasmioPageBody(
                     Modifier.graphicsLayer { alpha = topBarBlurProgress().coerceIn(0f, 1f) }.background(backgroundColor.copy(alpha = 1f))
                 }),
         )
+        if (scrollBarState != null && scrollBarState !== enclosingScrollBar) {
+            PageScrollBar(scrollBarState, contentPadding, reverseScrolling)
+        }
     }
 }
 
@@ -946,7 +990,7 @@ private fun HeaderGroup(
                     val recorded = remember { booleanArrayOf(false) }
                     val blurPadPx = with(density) { 32.dp.roundToPx() }
                     Box(Modifier
-                        .defaultMinSize(minWidth = 44.dp).height(44.dp).padding(horizontal = 10.dp)
+                        .defaultMinSize(minWidth = 44.dp).height(44.dp)
                         .graphicsLayer {
                             motionRevision
                             val member = toolbarGroup?.members?.firstOrNull()
@@ -958,12 +1002,12 @@ private fun HeaderGroup(
                         .graphicsLayer {
                             motionRevision
                             val p = layer.visibility.value
-                            alpha = p.coerceIn(0f, 1f)
                             scaleX = if (reduced.value) 1f else .2f + .8f * p
                             scaleY = if (reduced.value) 1f else .2f + .8f * p
                         }.drawWithContent {
                             motionRevision
                             val p = layer.visibility.value
+                            val alpha = p.coerceIn(0f, 1f)
                             val blur = if (reduced.value) 0f else 10.dp.toPx() * (1f - p).coerceIn(0f, 1f)
                             val pad = if (blur > .01f) blurPadPx else 0
                             val targetSize = IntSize(
@@ -988,6 +1032,10 @@ private fun HeaderGroup(
                                 }
                                 recorded[0] = true
                             }
+                            // Apply visibility opacity on the padded foreground layer directly so the
+                            // outer scale graphicsLayer never allocates an unpadded offscreen layer
+                            // that clips overflowing avatars or blur halos.
+                            foreground.alpha = alpha
                             foreground.renderEffect = if (blur > .01f) {
                                 createAnimatedBlurComposeRenderEffect(blur, Shader.TileMode.DECAL)
                             } else null
@@ -1001,7 +1049,7 @@ private fun HeaderGroup(
                             } else {
                                 drawLayer(foreground)
                             }
-                        }.clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+                        }.padding(horizontal = 10.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
                         CompositionLocalProvider(LocalSfToolbarSymbols provides true, LocalGlassContentColor provides LocalGlassColors.current.content) {
                             layer.content()
                         }

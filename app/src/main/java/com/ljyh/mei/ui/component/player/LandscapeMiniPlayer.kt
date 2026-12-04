@@ -29,7 +29,6 @@ import androidx.media3.common.util.UnstableApi
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.kyant.shapes.Capsule
 import com.ljyh.mei.R
-import io.github.neoruaa.glasmio.core.glasmioSafeDrawing
 import com.ljyh.mei.constants.LoopPlaybackKey
 import com.ljyh.mei.utils.rememberPreference
 import com.ljyh.mei.constants.LandscapeMiniPlayerHeight
@@ -37,6 +36,7 @@ import com.ljyh.mei.extensions.togglePlayPause
 import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicSkipIcon
 import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicMarqueeText
 import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicPlayPauseMotionContent
+import com.ljyh.mei.ui.component.player.component.applemusic.playbackControlSymbol
 import com.ljyh.mei.ui.component.player.component.PlayerTransportButton
 import com.ljyh.mei.ui.component.sheet.LocalPlayerSheet
 import com.ljyh.mei.ui.component.sheet.recordPlayerContent
@@ -95,7 +95,6 @@ internal fun LandscapeMiniPlayer(
     val transitioning by remember(sheet) { derivedStateOf { sheet?.isTransitioning == true } }
     Box(
         modifier.widthIn(max = 768.dp).fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.glasmioSafeDrawing.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -135,7 +134,6 @@ internal fun LandscapeMiniPlayer(
                     iconSize = 20.dp, selected = shuffle, toggle = true, enabled = !fmEnabled || autoplayEnabled,
                     onClick = { connection.service.setShuffleModeEnabled(!shuffle) })
                 PlayerTransportButton(
-                    appleMusicStyle = true,
                     onClick = { previousClicks++; connection.seekToPrevious() },
                     enabled = previous,
                     modifier = Modifier.size(44.dp).semantics {
@@ -147,7 +145,6 @@ internal fun LandscapeMiniPlayer(
                         weight = FontWeight.SemiBold)
                 }
                 PlayerTransportButton(
-                    appleMusicStyle = true,
                     onClick = {
                         if (playbackState == Player.STATE_ENDED) {
                             connection.player.seekTo(0, 0)
@@ -158,14 +155,16 @@ internal fun LandscapeMiniPlayer(
                         contentDescription = playPauseDescription
                     },
                 ) {
-                    AppleMusicPlayPauseMotionContent(if (playing) "pause.fill" else "play.fill",
-                        Modifier.size(32.dp)) { symbol ->
+                    AppleMusicPlayPauseMotionContent(
+                        systemName = playbackControlSymbol(playbackState, playing, endedSymbol = "play.fill"),
+                        size = 32.dp,
+                        tint = colors.content,
+                    ) { symbol ->
                         SfIcon(symbol, null, tint = colors.content, size = 32.dp, weight = FontWeight.Bold,
                             modifier = Modifier.absoluteOffset(x = if (symbol == "play.fill") 2.dp else 0.dp))
                     }
                 }
                 PlayerTransportButton(
-                    appleMusicStyle = true,
                     onClick = { nextClicks++; connection.seekToNext() },
                     enabled = next,
                     modifier = Modifier.size(44.dp).semantics {
@@ -265,7 +264,7 @@ private fun LandscapePlayerButton(
     onClick: () -> Unit,
 ) {
     val colors = LocalGlassColors.current
-    PlayerTransportButton(appleMusicStyle = true, onClick = onClick, enabled = enabled,
+    PlayerTransportButton(onClick = onClick, enabled = enabled,
         modifier = Modifier.size(targetSize).semantics {
         contentDescription = description
         this.selected = selected

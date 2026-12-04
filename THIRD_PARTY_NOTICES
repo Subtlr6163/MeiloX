@@ -23,6 +23,11 @@ Their original copyright and license headers remain applicable. See Glasmio's
 third-party notices for source attribution:
 https://github.com/NEORUAA/Glasmio/blob/main/THIRD_PARTY_NOTICES.md
 
+Glasmio uses SFCompose for static symbol rendering. Its renderer is licensed
+under the Apache License, Version 2.0. Apple's original terms apply to the
+CoreGlyphs symbol assets. Upstream notices:
+https://github.com/Nevodev/SFCompose/blob/4e37eea0b40bb5443bf104d2bc637e706b73a8ad/THIRD_PARTY_NOTICES.md
+
 The Apache license text is available at:
 https://www.apache.org/licenses/LICENSE-2.0
 
@@ -47,9 +52,10 @@ https://github.com/Andrea-lyz/ColorOS-Live-Lyrics-Bridge/blob/main/docs/PLAYER_I
 
 Accompanist Lyrics UI
 ---------------------
-`PlayerLyricsView.kt` adapts the top-level `KaraokeLyricsView` from
-`com.mocharealm.accompanist:lyrics-ui:1.0.19` while reusing its line renderers.
-Scrolling is managed by the player to support timed manual lyric browsing.
+`PlayerLyricsView.kt` adapts `KaraokeLyricsView` for player-managed scrolling.
+`PlayerKaraokeLineText.kt` uses the prepared script profiles from
+`com.mocharealm.accompanist:lyrics-ui:2.0.0` and adapts its karaoke row renderer
+for MeiloX's media-time motion and shared SDR and HDR glyph geometry.
 Copyright 2025 6xingyv. Licensed under the Apache License, Version 2.0:
 https://github.com/6xingyv/accompanist-lyrics-ui
 License: https://www.apache.org/licenses/LICENSE-2.0
@@ -70,6 +76,14 @@ License, Version 2.0:
 https://github.com/ljyh223/Mei
 License: https://www.apache.org/licenses/LICENSE-2.0
 
+Source compatibility JavaScript
+-------------------------------
+The isolated source compatibility engine bundles third-party JavaScript
+libraries for CryptoJS and MusicFree-compatible modules. The bundled versions,
+licenses and copyrights are listed in:
+app/src/main/assets/source-compatibility/THIRD_PARTY_NOTICES.txt
+The reproducible build and npm lockfile are in scripts/source-compatibility/.
+
 Android Camera Samples
 ----------------------
 The camera lifecycle and ImageAnalysis structure used by the PC QR login
@@ -82,19 +96,17 @@ https://www.apache.org/licenses/LICENSE-2.0
 
 NetEase login security runtimes
 -------------------------------
-The private PC QR-login compatibility path contains minimized device and
-WatchMan bytecode (`netease-device-sdk.dex`), the official device-ID bytecode
-(`netease-device-id-sdk.dex`), plus the ARM64 native runtimes
-(`libnesdk.so`, `libnetmobsec-4.4.7.so`, `libnetdev-1.0.0.so`, and
-`libAegisSDK.so`) and the URS login/captcha bytecode, key data, and native
-runtimes (`netease-urs-*.dex`, `key_*.dat`, `app_sign_private.dat`,
+The private login compatibility paths use device, WatchMan and URS JNI
+bindings, ARM64 native runtimes (`libnesdk.so`, `libnetmobsec-4.4.7.so`,
+`libnetdev-1.0.0.so`, `libcaesarson.so`, `libursandroidunity.so`, and
+`libnedat.so`) and URS assets (`key_*.dat`, `app_sign_private.dat`,
 `device_info_public.dat`, `error_log_public.dat`,
-`netease_official_signing_certificate.der`, `libursandroidunity.so`, and
-`libnedat.so`) extracted from the official NetEase Cloud Music Android app
-version 9.5.70. These files are
-proprietary NetEase components; no open-source or redistribution license was
-found. They are included only for private interoperability testing and must be
-removed or separately licensed before public distribution.
+and `netease_official_signing_certificate.der`) from the NetEase Cloud Music
+Android app. The bundled runtimes and assets match version 9.6.36. The
+ARM64 `libAegisSDK.so` comes from the dynamic library archive listed in that
+release. These are proprietary NetEase components included only for private
+interoperability testing. Public distribution requires removing them or
+obtaining a separate license.
 
 Bouncy Castle
 -------------
@@ -177,8 +189,8 @@ https://github.com/microsoft/onnxruntime
 SF Pro private project resource
 -------------------------------
 SF Pro is an Apple font included in this private, personal-use project as
-`res/font/sf_pro.ttf` so debug and release builds can render the SF Symbols
-glyphs used by MeloX. It must not be extracted or redistributed separately,
+`res/font/sf_pro.ttf` for text, icon measurements, and font-only symbols in
+MeiloX. It must not be extracted or redistributed separately,
 and public distribution of builds requires a fresh review of Apple's font
 license terms. Apple retains all rights in SF Pro.
 
@@ -187,3 +199,27 @@ PingFang SC (personal builds only)
 `res/font/pingfang_sc_*.ttf` are extracted from Apple's PingFang.ttc so Chinese text renders
 with the same family iOS uses. PingFang is Apple proprietary: these files are for private,
 personal builds only and must be removed or replaced before any public distribution.
+
+QR Code Generator
+-----------------
+The source sign-in screen encodes QR codes locally with Project Nayuki's
+QR Code Generator 1.8.0. Copyright © 2022 Project Nayuki (MIT License).
+https://github.com/nayuki/QR-Code-generator/tree/v1.8.0
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+* The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+* The Software is provided "as is", without warranty of any kind, express or
+  implied, including but not limited to the warranties of merchantability,
+  fitness for a particular purpose and noninfringement. In no event shall the
+  authors or copyright holders be liable for any claim, damages or other
+  liability, whether in an action of contract, tort or otherwise, arising from,
+  out of or in connection with the Software or the use or other dealings in the
+  Software.

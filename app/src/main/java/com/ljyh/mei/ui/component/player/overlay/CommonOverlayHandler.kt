@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
+import com.ljyh.mei.playback.suppliesOriginalTrack
 import com.ljyh.mei.ui.component.player.OverlayState
 import com.ljyh.mei.ui.component.player.PlayerViewModel
 import com.ljyh.mei.ui.component.player.component.localPlaybackQualityTitle
@@ -79,12 +80,14 @@ fun CommonOverlayHandler(
     val privateFmError by stateContainer.playerConnection.service.queueManager.privateFmError.collectAsStateWithLifecycle()
     val isPrivateFm = stateContainer.isFMMode.value &&
         stateContainer.playerConnection.service.queueManager.similarFmSourceIds == null
+    val supportsFmModes by stateContainer.playerConnection.service.queueManager.privateFmModesAvailable.collectAsStateWithLifecycle()
+    val canChooseFmMode = isPrivateFm && supportsFmModes
 
     LaunchedEffect(privateFmError, isPrivateFm) {
         if (isPrivateFm) privateFmError?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
-    LaunchedEffect(isPrivateFm, overlayHandler.currentOverlayValue) {
-        if (!isPrivateFm && overlayHandler.currentOverlayValue == OverlayState.PrivateFmScenes) {
+    LaunchedEffect(canChooseFmMode, overlayHandler.currentOverlayValue) {
+        if (!canChooseFmMode && overlayHandler.currentOverlayValue == OverlayState.PrivateFmScenes) {
             overlayHandler.dismiss()
         }
     }
@@ -201,7 +204,7 @@ fun CommonOverlayHandler(
             val actionMetadata = currentMetadata
             MoreActionsSheet(
                 metadata = actionMetadata,
-                onChoosePrivateFmScene = if (isPrivateFm) overlayHandler::showPrivateFmScenes else null,
+                onChoosePrivateFmScene = if (canChooseFmMode) overlayHandler::showPrivateFmScenes else null,
                 onDismissRequest = {
                     overlayHandler.dismiss()
                 },
@@ -238,7 +241,7 @@ fun CommonOverlayHandler(
         }
 
         OverlayState.PrivateFmScenes -> {
-            if (isPrivateFm) PrivateFmSceneSheet(
+            if (canChooseFmMode) PrivateFmSceneSheet(
                 connection = stateContainer.playerConnection,
                 onDismissRequest = overlayHandler::dismiss,
             )
@@ -282,6 +285,8 @@ fun CommonOverlayHandler(
         val localPlaybackInfo = playerConnection?.localPlaybackInfo?.collectAsStateWithLifecycle()?.value
         val isPlayingLocalSource = playerConnection?.isPlayingLocalSource?.collectAsStateWithLifecycle()?.value ?: false
         val mediaMetadata = playerConnection?.mediaMetadata?.collectAsStateWithLifecycle()?.value
+        val resolution = playerConnection?.currentPlaybackResolution?.collectAsStateWithLifecycle()?.value
+        val selectOnlineQuality = !isPlayingLocalSource && resolution.suppliesOriginalTrack(mediaMetadata?.trackRef)
         LaunchedEffect(qualityDialogVisible, playerConnection, mediaMetadata?.trackRef) {
             if (qualityDialogVisible) playerConnection?.refreshAvailableMusicQualities()
         }
@@ -320,7 +325,7 @@ fun CommonOverlayHandler(
                             overlayHandler.dismiss()
                         }
                     },
-                    trailing = if (!isPlayingLocalSource && quality == currentQuality) {
+                    trailing = if (selectOnlineQuality && quality == currentQuality) {
                         {
                             SfIcon(
                                 "checkmark",

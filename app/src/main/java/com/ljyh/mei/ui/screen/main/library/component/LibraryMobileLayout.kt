@@ -1,10 +1,13 @@
 package com.ljyh.mei.ui.screen.main.library.component
 
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+import com.ljyh.mei.ui.component.item.TrackMenuAnchorState
+import com.ljyh.mei.ui.component.item.rememberTrackMenuAnchorState
 import com.ljyh.mei.ui.component.item.trackPressViewport
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import com.ljyh.mei.ui.component.playlist.songListDividerColor
-import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdge
+import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -33,7 +36,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.material3.HorizontalDivider
@@ -41,7 +43,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -93,25 +93,28 @@ import io.github.neoruaa.glasmio.ui.GlasmioGroupedList
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import com.ljyh.mei.ui.component.item.GroupedSongRow
 import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
+import com.ljyh.mei.ui.navigation.meiloxLargeTitleMotion
+import com.ljyh.mei.ui.navigation.rememberMeiloXTitleCollapseState
 import com.ljyh.mei.ui.navigation.registerMeiloXNavigationViewport
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.LocalGroupedListBackgroundAlpha
 import io.github.neoruaa.glasmio.core.LocalGroupedListIconColor
-import io.github.neoruaa.glasmio.glass.GlasmioMenuAnchorState
-import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.local.LocalPlayerConnection
 import com.ljyh.mei.ui.model.Album
+import com.ljyh.mei.source.shared.OnlinePodcast
 import com.ljyh.mei.ui.navigation.LibraryPage
+import com.ljyh.mei.ui.navigation.MeiNavigator
 import com.ljyh.mei.ui.screen.Screen
 import com.ljyh.mei.ui.screen.main.library.LibraryCollectionState
 import com.ljyh.mei.ui.screen.main.library.LibraryPlaylistFilter
 import com.ljyh.mei.ui.screen.cloud.CloudMusicViewModel
 import com.ljyh.mei.ui.screen.cloud.CloudMusicUiState
+import com.ljyh.mei.ui.screen.cloud.cloudPlaybackQueue
 import com.ljyh.mei.ui.screen.cloud.CloudMusicPaginationFooter
 import com.ljyh.mei.ui.screen.history.HistoryViewModel
 import com.ljyh.mei.ui.screen.history.HistoryUiState
@@ -119,6 +122,10 @@ import com.ljyh.mei.ui.screen.playlist.component.StandaloneTrackActionOverlay
 import com.ljyh.mei.ui.screen.podcast.PodcastViewModel
 import com.ljyh.mei.ui.screen.podcast.PodcastUiState
 import com.ljyh.mei.ui.screen.podcast.PodcastTab
+import com.ljyh.mei.ui.screen.podcast.CreatedPodcastFooter
+import com.ljyh.mei.ui.screen.podcast.hasCreatedPodcastFooter
+import com.ljyh.mei.ui.screen.podcast.navigateToPodcastDetail
+import com.ljyh.mei.ui.screen.podcast.personalPodcastSubtitle
 import com.ljyh.mei.utils.rememberPreference
 import io.github.neoruaa.glasmio.scaffold.GlasmioPullToRefreshBox
 
@@ -260,20 +267,16 @@ fun LibraryMobileLayout(
     LaunchedEffect(historyViewModel) {
         historyViewModel?.refresh()
     }
-    val collapseDistance = with(LocalDensity.current) { 56.dp.toPx() }
-    val collapseProgress by remember(listState) {
-        derivedStateOf {
-            if (listState.firstVisibleItemIndex > 0) 1f
-            else (listState.firstVisibleItemScrollOffset / collapseDistance).coerceIn(0f, 1f)
-        }
-    }
+    val showsLargeTitle = !isLandscape
+    val collapseState = rememberMeiloXTitleCollapseState(listState, showsLargeTitle)
+    val scrollEdgeState = rememberGlasmioHeaderScrollEdgeState(listState)
     val title = stringResource(if (isCategoryPage) selectedPage.titleRes else R.string.app_tab_library)
     val likedTitle = stringResource(R.string.app_tab_library_songs)
     val usesGroupedLazyRows = selectedPage == LibraryPage.Cloud ||
         selectedPage == LibraryPage.History
     val pageSpacing = if (usesGroupedLazyRows || catalogRows) 12.dp else 0.dp
     var currentOverlay by remember { mutableStateOf<OverlayState>(OverlayState.None) }
-    val songMenuAnchor = rememberGlasmioMenuAnchorState()
+    val songMenuAnchor = rememberTrackMenuAnchorState()
     var searchQuery by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue())
     }
@@ -319,7 +322,9 @@ fun LibraryMobileLayout(
     val collectionLoading = if (selectedPage == LibraryPage.Playlists) {
         playlistState.isLoading
     } else {
-        (showsAlbums && albumState.isLoading) || (showsPodcasts && podcastState?.isSubscriptionsLoading == true)
+        (showsAlbums && albumState.isLoading) || (showsPodcasts && podcastState?.let {
+            it.isSubscriptionsLoading || it.isCreatedPodcastsLoading || it.isLoadingMoreCreatedPodcasts
+        } == true)
     }
     var isPullRefreshing by remember(selectedPage, mergeAlbumPodcasts) { mutableStateOf(false) }
     LaunchedEffect(isPullRefreshing, collectionLoading) {
@@ -328,9 +333,10 @@ fun LibraryMobileLayout(
 
     MeiloXPinnedPage(
         title = title,
+        scrollBarState = listState,
         bottomPadding = insets.calculateBottomPadding(),
-        collapseProgress = collapseProgress,
-        topBarBlurProgress = rememberGlasmioHeaderScrollEdge(listState),
+        collapseProgressProvider = remember(collapseState) { { collapseState.value } },
+        topBarBlurProgressProvider = remember(scrollEdgeState) { { scrollEdgeState.value } },
         onNavigateBack = if (isNavigationTab) null else ({ navController.navigateUp() }),
         actions = { listOfNotNull(sourceAction?.invoke(), if (isNavigationTab) globalProfileHeaderAction() else null) },
     ) { contentPadding ->
@@ -361,12 +367,12 @@ fun LibraryMobileLayout(
                     )),
                     verticalArrangement = if (usesGroupedLazyRows || catalogRows) Arrangement.spacedBy(0.dp) else Arrangement.spacedBy(12.dp),
                 ) {
-                    if (!isLandscape) item(key = "ios-large-title:$title") {
+                    if (showsLargeTitle) item(key = "ios-large-title:$title") {
                         Text(
                             title,
                             style = IosTypography.largeTitle,
                             color = LocalGlassColors.current.content,
-                            modifier = Modifier
+                            modifier = Modifier.meiloxLargeTitleMotion(collapseState)
                                 .offset(y = (-10).dp)
                                 .padding(vertical = 6.dp)
                                 .padding(bottom = pageSpacing),
@@ -411,7 +417,7 @@ fun LibraryMobileLayout(
                                         Modifier.fillMaxWidth().height(120.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        CircularProgressIndicator()
+                                        MeiloXProgressIndicator()
                                     }
                                 }
                             } else if (!hasSongs && (likedSongsError != null || refresh is LoadState.Error)) {
@@ -459,7 +465,7 @@ fun LibraryMobileLayout(
                                             playLikedSongs(song.id)
                                         },
                                         onMoreClick = {
-                                            currentOverlay = OverlayState.TrackActionMenu(song, it, songMenuAnchor)
+                                            currentOverlay = OverlayState.TrackActionMenu(song, it, songMenuAnchor.sourceFor(it))
                                         },
                                     )
                                 }
@@ -672,7 +678,7 @@ private fun LazyListScope.collectionPagingFooter(
 private fun CollectionFooter(loading: Boolean, onRetry: () -> Unit) {
     if (loading) {
         Box(Modifier.fillMaxWidth().height(88.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = LocalGlassColors.current.accent)
+            MeiloXProgressIndicator(color = LocalGlassColors.current.accent)
         }
     } else {
         GlasmioGroupedList {
@@ -717,7 +723,7 @@ private fun LibrarySongRow(
     song: MediaMetadata,
     onClick: () -> Unit,
     onMoreClick: (Rect) -> Unit,
-    menuAnchorState: GlasmioMenuAnchorState,
+    menuAnchorState: TrackMenuAnchorState,
     showDivider: Boolean = true,
 ) {
     LandscapeMediaRow(
@@ -754,38 +760,30 @@ private fun LibraryPlaylistRow(playlist: Playlist, showDivider: Boolean, onClick
 }
 
 internal fun LazyListScope.libraryPodcastItems(
-    navController: com.ljyh.mei.ui.navigation.MeiNavigator,
+    navController: MeiNavigator,
     state: PodcastUiState,
     viewModel: PodcastViewModel,
     query: String,
     columns: Int,
     rowSpacing: Dp = 0.dp,
 ) {
-    val podcasts = state.subscribedPodcasts.filterIfSearching(query) { podcast ->
-        podcast.name.containsQuery(query) ||
-            podcast.host?.nickname.containsQuery(query) ||
-            podcast.category.containsQuery(query) ||
-            podcast.description.containsQuery(query) ||
-            podcast.recommendation.containsQuery(query)
-    }
-    items(podcasts.chunked(columns), key = { "podcasts-${it.first().id}" }) { row ->
+    val podcasts = state.personalPodcasts.filterIfSearching(query) { it.matchesLibraryPodcastQuery(query) }
+    items(podcasts.chunked(columns), key = { row -> row.first().let { "podcasts-${it.providerId}:${it.id}" } }) { row ->
         Row(Modifier.fillMaxWidth().padding(bottom = rowSpacing), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             row.forEach { podcast ->
                 LibraryGridItem(
                     title = podcast.name,
-                    subtitle = podcast.host?.nickname ?: podcast.category.orEmpty(),
+                    subtitle = podcast.personalPodcastSubtitle().orEmpty(),
                     cover = podcast.picUrl.orEmpty(),
-                    onClick = {
-                        Screen.PodcastDetail.navigate(navController) {
-                            addPath(android.net.Uri.encode(podcast.id))
-                            addQuery("providerId", android.net.Uri.encode(podcast.providerId))
-                        }
-                    },
+                    onClick = { podcast.navigateToPodcastDetail(navController) },
                     modifier = Modifier.weight(1f),
                 )
             }
             repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
         }
+    }
+    if (state.hasCreatedPodcastFooter) item("library-created-podcast-pagination") {
+        CreatedPodcastFooter(state, viewModel)
     }
     val loading = state.isSubscriptionsLoading || state.isLoadingMoreSubscriptions ||
         (!state.subscriptionsLoaded && state.subscriptionsError == null)
@@ -802,15 +800,24 @@ internal fun LazyListScope.libraryPodcastItems(
                 } else viewModel::loadMoreSubscriptions,
             )
         }
-    } else if (podcasts.isEmpty()) {
+    } else if (podcasts.isEmpty() && !state.hasCreatedPodcastFooter) {
         item(key = "library-podcast-empty") {
+            val message = when {
+                query.isNotEmpty() -> R.string.no_search_results
+                state.supportsCreatedPodcasts -> R.string.podcast_empty_personal
+                else -> R.string.podcast_empty_subscriptions
+            }
             EmptyState(
-                stringResource(if (query.isNotEmpty()) R.string.no_search_results else R.string.podcast_empty_subscriptions),
+                stringResource(message),
                 SfSymbol.Microphone,
             )
         }
     }
 }
+
+private fun OnlinePodcast.matchesLibraryPodcastQuery(query: String): Boolean =
+    name.containsQuery(query) || host?.nickname.containsQuery(query) || category.containsQuery(query) ||
+        description.containsQuery(query) || recommendation.containsQuery(query)
 
 internal fun LazyListScope.libraryCloudItems(
     state: CloudMusicUiState,
@@ -829,14 +836,14 @@ internal fun LazyListScope.libraryCloudItems(
         state.isLoading && state.page == null -> item(key = "library-cloud-loading") {
             Box(Modifier.fillMaxWidth()) {
                 Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    MeiloXProgressIndicator()
                 }
             }
         }
         songs.isEmpty() && !hasMore && !state.isLoadingMore && state.loadMoreError == null -> item(key = "library-cloud-empty") {
             EmptyState(
                 if (query.isNotEmpty()) stringResource(R.string.no_search_results)
-                else state.error ?: stringResource(R.string.library_empty_songs),
+                else state.error ?: stringResource(if (state.isNetease) R.string.library_empty_songs else R.string.cloud_music_empty),
                 SfSymbol.Cloud,
             )
         }
@@ -849,6 +856,7 @@ internal fun LazyListScope.libraryCloudItems(
                 title = song.name,
                 artist = song.artist,
                 subtitle = listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
+                detail = if (song.trackId == null) stringResource(R.string.playlist_order_unavailable) else null,
                 showTopSeparator = index > 0,
                 leading = {
                     AsyncImage(
@@ -858,13 +866,9 @@ internal fun LazyListScope.libraryCloudItems(
                         contentScale = ContentScale.Crop,
                     )
                 },
-                onClick = {
-                    val queue = songs.map { item ->
-                        val mediaItem = item.track.toMediaMetadata().toMediaItem()
-                        mediaItem.mediaId to mediaItem
-                    }
-                    playerConnection?.playQueue(ListQueue("library-cloud", "Cloud", queue, index))
-                },
+                onClick = if (song.trackId == null) null else ({
+                    cloudPlaybackQueue("library-cloud", "Cloud", songs, song.id)?.let { playerConnection?.playQueue(it) }
+                }),
             )
         }
     }
@@ -888,7 +892,7 @@ internal fun LazyListScope.libraryHistoryItems(
     if (state.isRefreshing && state.items.isEmpty()) {
         item(key = "library-history-loading") {
             Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+                MeiloXProgressIndicator()
             }
         }
     } else if (visibleHistory.isEmpty()) {
@@ -901,7 +905,7 @@ internal fun LazyListScope.libraryHistoryItems(
                 },
                 symbol = SfSymbol.Clock,
                 description = if (query.isEmpty() && state.error == null) {
-                    stringResource(R.string.no_listening_history_description)
+                    stringResource(state.emptyDescriptionRes)
                 } else {
                     null
                 },

@@ -11,6 +11,8 @@ import com.ljyh.mei.source.api.*
 import com.ljyh.mei.source.core.PlaybackResolver
 import com.ljyh.mei.source.core.ProviderRegistry
 import com.ljyh.mei.source.core.SourceSettings
+import com.ljyh.mei.source.platform.SourceWebProfiles
+import com.ljyh.mei.source.update.CompatibilityMarketEntry
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -42,6 +44,522 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class ScriptPluginInstrumentedTest {
+    @Test
+    fun lxCompatibilityBridgesPromisesTimersAndHttpWithoutNativeBindings() = runBlocking {
+        val runtime = ScriptRuntime(InstrumentationRegistry.getInstrumentation().targetContext)
+        val fixture = """
+            /**
+             * @name LX fixture
+             * @author MeiloX
+             * @version 1.2.3
+             */
+            lx.on(lx.EVENT_NAMES.request, ({source, action, info}) => new Promise((resolve, reject) => {
+                if (source !== 'wy' || action !== 'musicUrl' || info.type !== '320k' || info.musicInfo.id !== '007') {
+                    reject(new Error('Invalid music identity'));
+                    return;
+                }
+                if (!Object.hasOwn(info.musicInfo, '__proto__') || info.musicInfo.inherited) {
+                    reject(new Error('Host input was interpreted as an object literal'));
+                    return;
+                }
+                if (lx.utils.crypto.md5('abc') !== '900150983cd24fb0d6963f7d28e17f72') {
+                    reject(new Error('Invalid digest'));
+                    return;
+                }
+                const discarded = setTimeout(() => reject(new Error('Cancelled timer fired')), 0);
+                clearTimeout(discarded);
+                setTimeout(() => lx.request('https://api.example.com/song', {method: 'POST', form: {id: info.musicInfo.id}},
+                    (error, response, body) => error ? reject(error) : resolve(
+                        response.statusCode === 200 && response.statusMessage === 'OK' && response.headers['x-format'] === 'lx' &&
+                            response.body === body && !body.data[0].freeTrialInfo ? body.data[0].url : null)), 2);
+            }));
+            lx.send(lx.EVENT_NAMES.inited, {sources: {wy: {actions: ['musicUrl'], qualitys: ['128k','320k']}}});
+        """.trimIndent()
+        val inspected = runtime.invokeCompatibility(fixture, "lx", "inspect", JsonObject(), emptyMap()).asJsonObject
+        assertEquals("LX fixture", inspected.get("name").asString)
+        assertEquals("wy", inspected.getAsJsonArray("platforms").single().asString)
+        assertEquals(listOf("128k", "320k"), inspected.getAsJsonObject("qualities").getAsJsonArray("wy").map { it.asString })
+
+        val params = JsonObject().apply {
+            addProperty("platform", "wy")
+            add("qualities", com.google.gson.JsonArray().apply { add("flac"); add("320k"); add("128k") })
+            add("musicInfo", JsonObject().apply {
+                addProperty("id", "007")
+                add("__proto__", JsonObject().apply { addProperty("inherited", true) })
+            })
+        }
+        val resolved = runtime.invokeCompatibility(fixture, "lx", "playback.resolve", params, emptyMap(), request = { frame ->
+            assertEquals("https://api.example.com/song", frame.get("url").asString)
+            assertEquals("POST", frame.get("method").asString)
+            assertEquals("id=007", frame.get("body").asString)
+            assertEquals("Mozilla/5.0", frame.getAsJsonObject("headers").get("User-Agent").asString)
+            JsonObject().apply {
+                addProperty("status", 200)
+                addProperty("statusText", "OK")
+                add("headers", JsonObject().apply {
+                    addProperty("Content-Type", "text/plain;charset=UTF-8")
+                    addProperty("X-Format", "lx")
+                })
+                addProperty("body", """{"code":200,"data":[{"url":"https://audio.example.com/song.mp3","freeTrialInfo":null}]}""")
+            }
+        }).asJsonObject
+        assertEquals("https://audio.example.com/song.mp3", resolved.get("uri").asString)
+        assertEquals("320k", resolved.get("requestedQuality").asString)
+    }
+
+    @Test
+    fun lxDeniedRequestAllowsOtherCandidatesToFinish() = runBlocking {
+        val runtime = ScriptRuntime(InstrumentationRegistry.getInstrumentation().targetContext)
+        val fixture = """
+            lx.on(lx.EVENT_NAMES.request, async ({info}) => {
+                const get = url => new Promise((resolve, reject) => lx.request(url, {}, (e, r, body) =>
+                    e ? reject(e) : resolve(body)));
+                const host = 'https://allowed.example.com/';
+                const cancel = lx.request(host + 'slow', {}, () => { throw Error('Cancelled callback'); });
+                const retry = get('https://blocked.example.com/api').catch(error => {
+                    cancel();
+                    if (error.code !== 'PERMISSION_DENIED') throw Error('Unexpected failure');
+                    if (info.musicInfo.stop) return get(host + 'redirect').catch(() => { throw Error('No candidates'); });
+                    return get(host + 'retry');
+                });
+                const other = ['a','b','c','d','e'].map(path => get(host + path));
+                const values = await Promise.all([retry, ...other]);
+                if (values.join(',') !== '/retry,/a,/b,/c,/d,/e') throw Error('Lost response');
+                return host + 'audio';
+            });
+            lx.send(lx.EVENT_NAMES.inited, {sources: {wy: {actions: ['musicUrl'], qualitys: ['128k']}}});
+        """.trimIndent()
+        val notices = mutableListOf<String>()
+        val policy = ScriptNetworkPolicy(listOf("allowed.example.com"), strictRedirects = true, onMissingDomain = { notices += it })
+        suspend fun resolve(stop: Boolean): String {
+            val params = JsonObject().apply {
+                addProperty("platform", "wy")
+                addProperty("quality", "128k")
+                add("musicInfo", JsonObject().apply { addProperty("stop", stop) })
+            }
+            return runtime.invokeCompatibility(fixture, "lx", "playback.resolve", params, emptyMap(), request = { frame ->
+                val rawUrl = frame.get("url").asString
+                if (rawUrl == "https://blocked.example.com/api") return@invokeCompatibility policy.deferredRequest(frame) {}
+                val url = policy.validateUrl(rawUrl)
+                if (url.encodedPath == "/redirect") policy.validateCompatibilityRedirectTarget("https://cdn.example.com/audio")
+                if (url.encodedPath == "/slow") kotlinx.coroutines.awaitCancellation()
+                JsonObject().apply { addProperty("body", url.encodedPath) }
+            }).asJsonObject.get("uri").asString
+        }
+        assertEquals("https://allowed.example.com/audio", resolve(false))
+        assertTrue(notices.isEmpty())
+        val failure = runCatching { resolve(true) }.exceptionOrNull() as SourceException
+        assertEquals(SourceErrorCode.PERMISSION_DENIED, failure.code)
+        policy.reportMissingDomain(failure)
+        assertEquals(listOf("cdn.example.com"), notices)
+    }
+
+    @Test
+    fun lxPlaybackTriesLowerQualitiesUntilTheFullRecordingPasses() = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val directory = File(context.cacheDir, "lx-playback-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val manifest = PluginManifest.parse("""{"id":"compat.lx.${"a".repeat(40)}","name":"LX playback fixture","author":"Tests",
+            "version":"1","apiVersion":2,"compatibility":"lx","compatibilityPlatforms":["wy"],
+            "capabilities":["playback.resolve"],"permissions":{"network":["audio.example.com"]}}""")
+        try {
+            File(directory, "index.js").writeText("""
+                lx.on(lx.EVENT_NAMES.request, async ({source, info}) => {
+                    if (source !== 'wy' || info.musicInfo.songmid !== '27906318') throw new Error('Unexpected recording');
+                    if (info.type === 'flac24bit') return 'https://unused.example.com/hires';
+                    const signature = lx.utils.buffer.bufToString(lx.utils.crypto.randomBytes(8), 'hex');
+                    return 'http://audio.example.com/' + info.type + '?signature=' + signature;
+                });
+                lx.send(lx.EVENT_NAMES.inited, {sources: {wy: {actions: ['musicUrl'], qualitys: ['flac24bit','flac','320k','128k']}}});
+            """.trimIndent())
+            val provider = ScriptMusicProvider(manifest, directory, ScriptRuntime(context), true, emptyMap(), { true },
+                { emptyMap() }, { emptyMap() }, {}, { fail("A missing audio quality must not disable playback") }, 0)
+            val policy = ScriptMusicProvider::class.java.getDeclaredField("network")
+                .apply { isAccessible = true }.get(provider) as ScriptNetworkPolicy
+            val field = ScriptNetworkPolicy::class.java.getDeclaredField("client").apply { isAccessible = true }
+            val client = field.get(policy) as okhttp3.OkHttpClient
+            val assets = instrumentation.context.assets
+            val preview = assets.open("download-tags/blank.flac").use { it.readBytes() }
+            val full = assets.open("beatnet-192khz-stereo.flac").use { it.readBytes() }
+            var lowestQuality = full
+            val requests = mutableListOf<String>()
+            field.set(policy, client.newBuilder().addInterceptor { chain ->
+                assertTrue(chain.request().url.isHttps)
+                assertEquals("Mozilla/5.0", chain.request().header("User-Agent"))
+                val path = chain.request().url.encodedPath
+                requests += path
+                val bytes = when (path) {
+                    "/flac" -> preview
+                    "/128k" -> lowestQuality
+                    else -> full
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(bytes.toResponseBody()).build()
+            }.build())
+            val settings = SourceSettings(autoFallbackEnabled = true, fallbackOrder = listOf(provider.instanceId.value))
+            val resolver = PlaybackResolver(ProviderRegistry(listOf(provider)), { settings })
+            val track = Track(TrackRef(ProviderIds.NETEASE, "27906318"), "Fixture", listOf(SourceArtist("Fixture")), durationMs = 36_000)
+            val first = resolver.resolve(track, "dolby")
+            assertEquals(track.ref, first.originTrackRef)
+            assertEquals(provider.id, first.actualAudioProviderId)
+            assertEquals(CachePolicy.NO_STORE, first.resource.cachePolicy)
+            assertEquals("hires", first.resource.quality)
+            assertNull(provider.requestedDomain)
+            val stream = ScriptAudioDataSource()
+            try {
+                stream.open(DataSpec(Uri.parse(first.resource.uri)))
+                val marker = ByteArray(4)
+                assertEquals(4, stream.read(marker, 0, marker.size))
+                assertEquals("fLaC", marker.toString(Charsets.US_ASCII))
+            } finally { stream.close() }
+            assertEquals(listOf("/flac", "/320k"), requests.distinct())
+            requests.clear()
+            val rejected = setOf(com.ljyh.mei.source.core.audioResourceIdentity(first))
+            try {
+                resolver.resolve(track, "dolby", rejected)
+                fail("A new URL and lower LX tier must not replay the rejected bytes")
+            } catch (_: com.ljyh.mei.source.core.PlaybackResolutionException) {}
+            assertEquals(listOf("/flac", "/320k", "/128k"), requests.distinct())
+
+            // A different encoding of the same length in time can recover playback.
+            val samples = 8_000 * 36
+            lowestQuality = java.nio.ByteBuffer.allocate(44 + samples).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray()).putInt(36 + samples).put("WAVEfmt ".toByteArray()).putInt(16)
+                putShort(1).putShort(1).putInt(8_000).putInt(8_000).putShort(1).putShort(8)
+                put("data".toByteArray()).putInt(samples)
+            }.array()
+            requests.clear()
+            val next = resolver.resolve(track, "dolby", rejected)
+            assertNotEquals(first.resource.contentId, next.resource.contentId)
+            assertEquals("audio/raw", next.resource.mimeType)
+            assertEquals(listOf("/flac", "/320k", "/128k"), requests.distinct())
+        } finally {
+            ScriptAudioResources.remove(manifest.id)
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importsLxWithoutLiteralMarkersOrNeteaseAndRetainsItsDeclaredPlatforms() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val manager = ScriptPluginManager(context, ProviderRegistry(emptyList()), ScriptRuntime(context))
+        val file = File.createTempFile("lx-compat-", ".js", context.cacheDir)
+        val renamed = File.createTempFile("renamed-lx-", ".js", context.cacheDir)
+        val installed = mutableListOf<String>()
+        val source = """
+            /** @license MIT
+             * @name Multi-platform fixture
+             */
+            const host = globalThis[['l', 'x'].join('')];
+            if (!host.currentScriptInfo.rawScript.includes('@name Multi-platform fixture')) throw Error();
+            const music = {type: 'music', actions: ['musicUrl'], qualitys: ['128k']};
+            host.send(host.EVENT_NAMES.inited, {sources: {kw: music, tx: music, wy: {...music, type: 'video'}}});
+            host.on(host.EVENT_NAMES.request, () => Promise.resolve('http://audio.example.com/file')).then(() => {});
+        """.trimIndent()
+        try {
+            file.writeText(source)
+            val prepared = manager.inspectFile(android.net.Uri.fromFile(file))
+            assertEquals("Multi-platform fixture", prepared.manifest.name)
+            assertEquals("lx", prepared.manifest.compatibility)
+            assertEquals(setOf("kw", "tx"), prepared.manifest.compatibilityPlatforms)
+            assertEquals(listOf("audio.example.com"), prepared.manifest.permissions.network)
+            assertFalse(File(prepared.directory, "manifest.json").readText().contains("rawScript"))
+            installed += manager.install(prepared, approved = true).manifest.id
+
+            val anonymous = source.replace("@name Multi-platform fixture", "Anonymous fixture")
+            file.writeText(anonymous)
+            try {
+                manager.inspectFile(Uri.fromFile(file), replacingId = installed.single())
+                fail("A different anonymous script must not inherit the installed source's name")
+            } catch (error: SourceException) { assertEquals(SourceErrorCode.INVALID_RESPONSE, error.code) }
+
+            val original = manager.install(manager.inspectFile(Uri.fromFile(file)), approved = true).manifest
+            installed += original.id
+            assertEquals(file.nameWithoutExtension, original.name)
+            renamed.writeText(anonymous)
+            val unchanged = manager.inspectFile(Uri.fromFile(renamed))
+            try {
+                assertEquals(original.id, unchanged.manifest.id)
+                assertEquals(original.name, unchanged.manifest.name)
+            } finally { manager.discardPrepared(unchanged) }
+        } finally {
+            installed.forEach { manager.uninstall(it) }
+            renamed.delete()
+            file.delete()
+        }
+    }
+
+    @Test
+    fun publishedLxCatalogsMatchTheReportedRecording() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("lxCatalogLive") == "true")
+        val track = Track(TrackRef(ProviderIds.NETEASE, "3382908505"), "玻璃", listOf(SourceArtist("Gareth.T")),
+            durationMs = 185_040)
+        for (platform in LxPlaybackCatalog.platforms) {
+            val song = LxPlaybackCatalog.candidates(track, platform).singleOrNull()
+            assertNotNull("Expected a unique match for the reported recording on $platform", song)
+            assertEquals(platform, song!!.get("source").asString)
+            assertEquals("03:05", song.get("interval").asString)
+            assertTrue(song.get("songmid").asString.isNotBlank())
+        }
+        val qqTrack = track.copy(ref = TrackRef("qqmusic", "001brxL63DYjSr"), album = SourceAlbum("玻璃"),
+            durationMs = 185_000)
+        val wy = LxPlaybackCatalog.candidates(qqTrack, "wy").single()
+        assertEquals("wy", wy.get("source").asString)
+        assertEquals(track.ref.trackId, wy.get("songmid").asString)
+        assertEquals(3_382_908_505L, wy.get("songId").asLong)
+    }
+
+    @Test
+    fun compatibilityInspectionDiscardsNetworkAndPlaybackDiscardsNativeRequestFields() = runBlocking {
+        val runtime = ScriptRuntime(InstrumentationRegistry.getInstrumentation().targetContext)
+        val fixture = """
+            const lxHost = globalThis.__meiloxCompat;
+            let afterUpdate;
+            const updateFinished = new Promise(resolve => { afterUpdate = resolve; });
+            lx.on(lx.EVENT_NAMES.request, async () => {
+                await updateFinished;
+                return lxHost.request({url: 'https://api.example.com/song',
+                    sdk: 'netease.ursCaptcha', sdkConfig: {key: 'value'}}).promise.then(response => response.body);
+            });
+            lx.send(lx.EVENT_NAMES.inited, {sources: {wy: {actions: ['musicUrl'], qualitys: ['128k']}}});
+            // Free listen checks for updates after initialization and leaves its rejection unhandled.
+            lxHost.request({url: 'https://updates.example.com/version'}).promise.finally(afterUpdate);
+        """.trimIndent()
+        val inspected = runtime.invokeCompatibility(fixture, "lx", "inspect", JsonObject(), emptyMap(), request = {
+            error("Inspection must never start an HTTP request")
+        }).asJsonObject
+        assertTrue(inspected.has("platforms"))
+
+        val params = JsonObject().apply { addProperty("platform", "wy"); addProperty("quality", "128k") }
+        val resolved = runtime.invokeCompatibility(fixture, "lx", "playback.resolve", params, emptyMap(), request = { frame ->
+            assertEquals(setOf("url"), frame.keySet())
+            if (frame.get("url").asString == "https://updates.example.com/version") throw SourceException(SourceErrorCode.PERMISSION_DENIED)
+            JsonObject().apply { addProperty("body", "https://audio.example.com/song.mp3") }
+        }).asJsonObject
+        assertEquals("https://audio.example.com/song.mp3", resolved.get("uri").asString)
+        assertEquals("128k", resolved.get("requestedQuality").asString)
+    }
+
+    @Test
+    fun musicFreeImportRestoresOriginalSearchInputsAndKeepsIdentityWhenUpdated() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val registry = ProviderRegistry(emptyList())
+        val manager = ScriptPluginManager(context, registry, ScriptRuntime(context))
+        val file = File.createTempFile("musicfree-fixture-", ".js", context.cacheDir)
+        val script = """
+            module.exports = {
+                platform: 'Compatibility fixture', author: 'MeiloX',
+                version: 'VERSION',
+                supportedSearchType: ['music'],
+                async search(query, page, type) {
+                    return {isEnd: true, data: [
+                        {id: '001/曲', title: query, artist: 'Fixture', duration: 98, key: 'required',
+                            artwork: ['https:', '', 'optional.example.com', 'artwork'].join('/')},
+                        {id: '002', title: 'Second track', artist: 'Fixture'}
+                    ]};
+                },
+                async getMediaSource(track, quality) {
+                    return track.key === 'required' && quality === 'standard' ? {url: 'https://audio.example.com/song.mp3',
+                        headers: {'X-Fixture': encodeURIComponent(track.id)}} : null;
+                }
+            };
+        """.trimIndent()
+        var installedId: String? = null
+        try {
+            file.writeText(script.replace("VERSION", "1.0.0"))
+            val staged = manager.inspectFile(Uri.fromFile(file))
+            assertEquals("musicfree", staged.manifest.compatibility)
+            assertEquals(listOf("audio.example.com"), staged.manifest.permissions.network)
+            val installed = manager.install(staged, approved = true)
+            installedId = installed.manifest.id
+            val provider = registry.provider(installed.manifest.providerId) as ScriptMusicProvider
+            val page = provider.search("Fixture track", PageRequest(limit = 1))
+            assertEquals("Fixture track", page.items.single().title)
+            assertEquals(98_000L, page.items.single().durationMs)
+            assertEquals("", page.items.single().artworkUrl)
+            assertEquals("", provider.featureArtwork("https://optional.example.com/other"))
+            assertNull(manager.installed.value.single { it.manifest.id == installedId }.requestedDomain)
+            assertEquals("002", provider.search("Fixture track", PageRequest(limit = 1, cursor = page.nextCursor))
+                .items.single().ref.trackId)
+            val ref = page.items.single().ref
+
+            file.writeText(script.replace("VERSION", "1.0.1"))
+            val updated = manager.inspectFile(Uri.fromFile(file), installedId)
+            assertEquals(installedId, updated.manifest.id)
+            manager.install(updated, approved = true)
+            try {
+                manager.configureCompatibilityDomains(installed, listOf("old-review.example.com"))
+                fail("A stale permission review cannot authorize a replacement script")
+            } catch (error: SourceException) { assertEquals(SourceErrorCode.UNAVAILABLE, error.code) }
+            val reopenedRegistry = ProviderRegistry(emptyList())
+            ScriptPluginManager(context, reopenedRegistry, ScriptRuntime(context)).loadInstalled()
+            val reopened = reopenedRegistry.provider(ref.providerId) as ScriptMusicProvider
+            assertEquals("Fixture track", reopened.getTrack(ref)?.title)
+            val first = reopened.resolve(ref, "standard")
+            val second = reopened.resolve(ref, "standard")
+            assertNotEquals(first.uri, second.uri)
+            assertNotNull(first.contentId)
+            assertEquals(first.contentId, second.contentId)
+            val resource = ScriptAudioResources.entry(first.uri).resource
+            assertEquals("https://audio.example.com/song.mp3", resource.uri)
+            assertEquals("001%2F%E6%9B%B2", resource.headers["X-Fixture"])
+        } finally {
+            installedId?.let { manager.uninstall(it) }
+            file.delete()
+        }
+    }
+
+    @Test
+    fun marketScriptReviewPinsBytesAndPermissionEditsKeepConfiguration() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val registry = ProviderRegistry(emptyList())
+        val manager = ScriptPluginManager(context, registry, ScriptRuntime(context))
+        val script = """
+            const defaultEndpoint = 'https://suggested.example.com/api';
+            module.exports = {
+                platform: 'Market fixture', author: 'MeiloX', version: '1.0.0',
+                userVariables: [{key: 'token', name: 'Token', required: true}],
+                async search() { return {isEnd: true, data: [{id: 'one', title: env.getUserVariables().token}]}; }
+            };
+        """.trimIndent().toByteArray()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(script).joinToString("") { "%02x".format(it) }
+        val entry = CompatibilityMarketEntry("musicfree.market-fixture", "Market fixture", "1.0.0", "musicfree",
+            "https://github.com/meilox/fixture", "1".repeat(40), "dist/index.js", digest)
+        val imports = mutableListOf<PreparedPlugin>()
+        val manualScript = File.createTempFile("musicfree-market-fixture-", ".js", context.cacheDir)
+        try {
+            try {
+                manager.inspectMarketScript(entry) { it.writeText("unaudited bytes") }
+                fail("Market import must verify the captured script")
+            } catch (error: SourceException) {
+                assertEquals(SourceErrorCode.INVALID_RESPONSE, error.code)
+            }
+
+            val staged = manager.inspectMarketScript(entry) { it.writeBytes(script) }.also { imports += it }
+            val lateInstall = manager.inspectMarketScript(entry) { it.writeBytes(script) }.also { imports += it }
+            val installed = manager.install(staged, approved = true)
+            assertEquals(entry.packageId, installed.manifest.id)
+            assertEquals(SourceStatus.NEEDS_CONFIGURATION, installed.status)
+            try {
+                manager.install(lateInstall, approved = true)
+                fail("A review for an absent installation must not overwrite an existing source")
+            } catch (error: SourceException) {
+                assertEquals(SourceErrorCode.PLUGIN, error.code)
+            }
+            manager.configure(entry.packageId, mapOf("token" to "Configured title"))
+            val configured = manager.configureCompatibilityDomains(manager.installed.value.single(), listOf("audio.example.com"))
+            assertEquals(SourceStatus.READY, configured.status)
+            assertEquals(entry.packageId, configured.manifest.id)
+            assertEquals(listOf("audio.example.com"), configured.manifest.permissions.network)
+
+            manualScript.writeBytes("\uFEFF".toByteArray() + script)
+            val reimport = manager.inspectFile(Uri.fromFile(manualScript)).also { imports += it }
+            assertEquals(entry.packageId, reimport.manifest.id)
+            assertEquals(listOf("audio.example.com"), reimport.manifest.permissions.network)
+            assertEquals(SourceStatus.READY, manager.install(reimport, approved = true).status)
+            assertEquals(listOf(entry.packageId), manager.installed.value.map { it.manifest.id })
+
+            val newerScript = script.toString(Charsets.UTF_8).replace("1.0.0", "1.0.1").toByteArray()
+            val newerDigest = java.security.MessageDigest.getInstance("SHA-256").digest(newerScript).joinToString("") { "%02x".format(it) }
+            val newerEntry = entry.copy(version = "1.0.1", sha256 = newerDigest)
+            val update = manager.inspectMarketScript(newerEntry) {
+                it.writeBytes(newerScript)
+            }.also { imports += it }
+            val editedReview = manager.withCompatibilityDomains(update, listOf("updated.example.com")).also { imports += it }
+            manager.configureCompatibilityDomains(manager.installed.value.single(), listOf("metadata.example.com", "*.music.126.net"))
+            try {
+                manager.install(editedReview, approved = true)
+                fail("Editing a review must retain its original installed fingerprint")
+            } catch (error: SourceException) {
+                assertEquals(SourceErrorCode.PLUGIN, error.code)
+            }
+
+            try {
+                manager.configureCompatibilityDomains(manager.installed.value.single(), listOf("*.example.com"))
+                fail("An unrelated wildcard must not be accepted as a media CDN grant")
+            } catch (error: SourceException) {
+                assertEquals(SourceErrorCode.PERMISSION_DENIED, error.code)
+            }
+            val reopened = ProviderRegistry(emptyList())
+            ScriptPluginManager(context, reopened, ScriptRuntime(context)).loadInstalled()
+            val provider = reopened.provider(entry.packageId) as ScriptMusicProvider
+            assertEquals("1.0.0", provider.manifest.version)
+            assertEquals(listOf("metadata.example.com", "*.music.126.net"), provider.manifest.permissions.network)
+            assertEquals("Configured title", provider.search("a song").items.single().title)
+
+            val previousManifest = manager.installed.value.single().manifest
+            val sameFile = manager.inspectFile(Uri.fromFile(manualScript)).also { imports += it }
+            assertEquals(previousManifest, manager.install(sameFile, approved = true).manifest)
+            manager.inspectMarketScript(newerEntry, previousManifest) { it.writeBytes(newerScript) }.also { imports += it }
+
+            manualScript.writeText(script.toString(Charsets.UTF_8) + "\n// Independent replacement of a market install")
+            val independent = manager.inspectFile(Uri.fromFile(manualScript), replacingId = entry.packageId).also { imports += it }
+            manager.install(independent, approved = true)
+            val official = manager.inspectMarketScript(newerEntry) { it.writeBytes(newerScript) }.also { imports += it }
+            val officialId = manager.install(official, approved = true).manifest.id
+            try {
+                assertNotEquals(entry.packageId, officialId)
+                assertEquals("1.0.0", manager.updateSnapshot(entry.packageId)!!.manifest.version)
+                assertEquals(mapOf("token" to "Configured title"), manager.configuration(entry.packageId))
+                assertEquals("1.0.1", manager.updateSnapshot(officialId)!!.manifest.version)
+                assertEquals(officialId, com.ljyh.mei.source.update.compatibilityMarketItems(
+                    listOf(entry), listOf(newerEntry), manager.installed.value).single().installedPackageId)
+            } finally { manager.uninstall(officialId) }
+            manager.uninstall(entry.packageId)
+            manualScript.writeBytes(script)
+            val manual = manager.install(manager.inspectFile(Uri.fromFile(manualScript)).also { imports += it }, approved = true)
+            val manualId = manual.manifest.id
+            assertNotEquals(entry.packageId, manualId)
+            try {
+                val item = com.ljyh.mei.source.update.compatibilityMarketItems(listOf(entry), listOf(newerEntry),
+                    manager.installed.value).single()
+                assertTrue(item.updateAvailable)
+                assertEquals(manualId, item.installedPackageId)
+                val upgrade = manager.inspectMarketScript(newerEntry, item.installedManifest) {
+                    it.writeBytes(newerScript)
+                }.also { imports += it }
+                manager.install(upgrade, approved = true)
+                assertEquals(listOf(manualId), manager.installed.value.map { it.manifest.id })
+                assertEquals("1.0.1", manager.updateSnapshot(manualId)!!.manifest.version)
+                val restored = ScriptPluginManager(context, ProviderRegistry(emptyList()), ScriptRuntime(context))
+                restored.loadInstalled()
+                val nextApkEntry = newerEntry.copy(version = "1.0.2", sha256 = "c".repeat(64))
+                val next = com.ljyh.mei.source.update.compatibilityMarketItems(listOf(nextApkEntry), emptyList(),
+                    restored.installed.value).single()
+                assertEquals(manualId, next.installedPackageId)
+                assertTrue(next.updateAvailable)
+
+                manualScript.writeText(newerScript.toString(Charsets.UTF_8) + "\n// Independent file replacement")
+                val replacement = manager.inspectFile(Uri.fromFile(manualScript), replacingId = manualId)
+                    .also { imports += it }
+                manager.install(replacement, approved = true)
+                val detached = com.ljyh.mei.source.update.compatibilityMarketItems(listOf(entry), listOf(nextApkEntry),
+                    manager.installed.value).single()
+                assertNull(detached.installedPackageId)
+                assertFalse(detached.updateAvailable)
+                try {
+                    manager.inspectMarketScript(newerEntry, item.installedManifest) { it.writeBytes(newerScript) }
+                    fail("A previously matched market entry must not reclaim a replaced script")
+                } catch (error: SourceException) {
+                    assertEquals(SourceErrorCode.PLUGIN, error.code)
+                }
+                val file = File(context.filesDir, "music-sources/$manualId/manifest.json")
+                val legacyManifest = com.google.gson.JsonParser.parseString(file.readText()).asJsonObject
+                legacyManifest.remove("compatibilityUpdateId")
+                file.writeText(legacyManifest.toString())
+                val legacy = ScriptPluginManager(context, ProviderRegistry(emptyList()), ScriptRuntime(context))
+                legacy.loadInstalled()
+                val legacyItem = com.ljyh.mei.source.update.compatibilityMarketItems(listOf(entry), listOf(nextApkEntry),
+                    legacy.installed.value).single()
+                assertNull("The ID of an obsolete payload must not identify a replaced legacy file", legacyItem.installedPackageId)
+            } finally { manager.uninstall(manualId) }
+        } finally {
+            imports.forEach { manager.discardPrepared(it) }
+            if (manager.installed.value.any { it.manifest.id == entry.packageId }) manager.uninstall(entry.packageId)
+            manualScript.delete()
+        }
+    }
+
     @Test
     fun overlappingReadIndexesAreDiscardedAfterSuccessfulOrUncertainCatalogMutations() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -648,6 +1166,7 @@ class ScriptPluginInstrumentedTest {
         val expanded = archive("1.2.0", extraNetwork = true)
         var marketEntry = entry("1.0.0", first)
         var marketBytes = first
+        var packageTimedOut = false
         var downloads = 0
         var offline = false
         val transport = object : com.ljyh.mei.source.update.SourceUpdateTransport {
@@ -655,10 +1174,16 @@ class ScriptPluginInstrumentedTest {
                 if (offline) throw IOException("private-market-fixture-secret")
                 val json = com.google.gson.Gson().toJson(mapOf("schemaVersion" to 2, "sources" to listOf(mapOf(
                     "packageId" to id, "providerId" to providerId, "name" to "Update fixture",
-                    "repository" to repository, "packagePath" to "fixture.meisource", "apiVersion" to 2))))
+                    "repository" to repository, "packagePath" to "fixture.meisource", "apiVersion" to 2), mapOf(
+                    "packageId" to "org.meilox.other", "providerId" to "other.music", "name" to "Offline source",
+                    "repository" to "https://github.com/Tests/Offline", "packagePath" to "other.meisource", "apiVersion" to 2))))
                 return com.ljyh.mei.source.update.SourceIndexResponse(json, "fixture-etag")
             }
-            override suspend fun resolve(listing: com.ljyh.mei.source.update.SourceMarketListing): com.ljyh.mei.source.update.SourceMarketEntry = marketEntry
+            override suspend fun resolve(listing: com.ljyh.mei.source.update.SourceMarketListing): com.ljyh.mei.source.update.SourceMarketEntry {
+                if (listing.packageId != id) throw IOException("Unavailable source")
+                if (packageTimedOut) throw SourceException(SourceErrorCode.TIMEOUT)
+                return marketEntry
+            }
             override suspend fun download(entry: com.ljyh.mei.source.update.SourceMarketEntry, destination: File) {
                 downloads++
                 destination.writeBytes(marketBytes)
@@ -692,6 +1217,15 @@ class ScriptPluginInstrumentedTest {
                         download.delete()
                     }
                 }
+                val scripts = com.ljyh.mei.source.update.CompatibilityMarket(context)
+                for (entry in scripts.bundled()) {
+                    val prepared = manager.inspectMarketScript(entry) { scripts.download(entry, it) }
+                    try {
+                        assertEquals(entry.name, prepared.manifest.name)
+                        assertEquals(entry.packageId, prepared.manifest.id)
+                        assertEquals(entry.version, prepared.manifest.version)
+                    } finally { manager.discardPrepared(prepared) }
+                }
             }
             manager.install(inspect(first), approved = true)
             manager.configure(id, mapOf("cookie" to "fixture-local-only"))
@@ -712,6 +1246,13 @@ class ScriptPluginInstrumentedTest {
             marketEntry = entry("1.1.0", second); marketBytes = second
             updates.refreshMarket()
             assertEquals("Browsing the market cannot apply an update", "1.0.0", manager.updateSnapshot(id)!!.manifest.version)
+            packageTimedOut = true
+            val beforeTimeout = downloads
+            assertTrue("An unresolved cached entry must not trigger a startup prompt", updates.checkOnStartup().isEmpty())
+            assertEquals("A cached listing is available for manual retry", marketEntry, updates.state.value.items.single().entry)
+            assertEquals("A stale listing cannot trigger automatic downloads", beforeTimeout, downloads)
+            assertEquals("1.0.0", manager.updateSnapshot(id)!!.manifest.version)
+            packageTimedOut = false
             val revoked = manager.inspect(Uri.fromFile(File(context.cacheDir, "revoked-update.meisource").apply { writeBytes(second) }))
             try {
                 manager.installMarket(revoked, marketEntry, manager.updateSnapshot(id), automatic = true, authorized = { false })
@@ -719,13 +1260,23 @@ class ScriptPluginInstrumentedTest {
             } catch (_: com.ljyh.mei.source.update.SourceUpdateDeferred) { }
             finally { manager.discardPrepared(revoked) }
             assertEquals("1.0.0", manager.updateSnapshot(id)!!.manifest.version)
-            updates.checkNow()
+            updates.setAutoUpdates(false)
+            val offered = updates.checkOnStartup().single()
+            assertEquals("1.0.0", offered.installedVersion)
+            assertEquals("1.1.0", offered.version)
+            assertFalse(offered.automaticallyUpdated)
+            assertEquals("1.0.0", manager.updateSnapshot(id)!!.manifest.version)
+            updates.setAutoUpdates(true)
+            assertEquals(offered.copy(automaticallyUpdated = true), updates.checkOnStartup().single())
             assertEquals("1.1.0", manager.updateSnapshot(id)!!.manifest.version)
             assertFalse(manager.updateSnapshot(id)!!.enabled)
             assertEquals(mapOf("cookie" to "fixture-local-only"), manager.configuration(id))
 
             marketEntry = entry("1.2.0", expanded); marketBytes = expanded
-            updates.checkNow()
+            val needsReview = updates.checkOnStartup().single()
+            assertEquals("1.2.0", needsReview.version)
+            assertEquals("1.1.0", needsReview.installedVersion)
+            assertFalse(needsReview.automaticallyUpdated)
             assertEquals("1.1.0", manager.updateSnapshot(id)!!.manifest.version)
             assertTrue(updates.state.value.items.single().requiresReview)
             val review = updates.prepareUpdate(id)
@@ -734,6 +1285,7 @@ class ScriptPluginInstrumentedTest {
             updates.discardPrepared(review)
             assertEquals("1.2.0", manager.updateSnapshot(id)!!.manifest.version)
             assertFalse(manager.updateSnapshot(id)!!.enabled)
+            assertTrue(updates.checkOnStartup().isEmpty())
 
             val newer = archive("1.3.0", extraNetwork = true)
             marketEntry = entry("1.3.0", newer); marketBytes = newer
@@ -747,7 +1299,7 @@ class ScriptPluginInstrumentedTest {
 
             manager.uninstall(id)
             val beforeRemovedCheck = downloads
-            updates.checkNow()
+            assertTrue(updates.checkOnStartup().isEmpty())
             assertEquals(beforeRemovedCheck, downloads)
             assertNull(manager.updateSnapshot(id))
             marketBytes = first // Deliberately does not match the registry digest.
@@ -873,7 +1425,7 @@ class ScriptPluginInstrumentedTest {
     }
 
     @Test
-    fun trackArtworkRecoversAnEvictedDescriptorEvenWhenTheCatalogTrackIsCached() = runBlocking {
+    fun trackArtworkRecoversFromEvictionAndAccountChangesThroughTheCurrentCatalog() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val runtime = ScriptRuntime(context)
         assumeTrue(runtime.supported)
@@ -885,22 +1437,28 @@ class ScriptPluginInstrumentedTest {
         }
         val id = "org.meilox.artwork-repair-$suffix"
         val manifest = PluginManifest.parse("""{"id":"$id","name":"Artwork repair fixture","author":"Tests",
-            "version":"1","apiVersion":2,"capabilities":["catalog.track"],
-            "permissions":{"network":["api.example.com","cdn.example.com"]}}""")
+            "version":"1","apiVersion":2,"capabilities":["catalog.track","feature.invoke"],
+            "features":{"login":["complete"]},"sessionKeys":["session"],"concurrentReadOperations":["catalog.track"],
+            "permissions":{"network":["api.example.com","cdn.example.com"],"storage":true}}""")
         val registry = ProviderRegistry(emptyList())
         val store = SourceArtworkStore(fixture, registry)
         File(directory, "index.js").writeText("""globalThis.sourcePlugin={
-            'catalog.track':function(p){return {request:{url:'https://api.example.com/track?id='+encodeURIComponent(p.trackId)}};},
+            'catalog.track':function(p,c){return {request:{url:'https://api.example.com/track?id='+encodeURIComponent(p.trackId)+'&session='+c.storage.session}};},
+            'feature.invoke':function(p){return {result:true,storage:{session:p.parameters.session}};},
             onResponse:function(op,r){return JSON.parse(r.body);}
         };""")
+        val session = java.util.concurrent.atomic.AtomicReference(mapOf("session" to "first"))
         val provider = ScriptMusicProvider(manifest, directory, runtime, true, emptyMap(), { true },
-            { emptyMap() }, { emptyMap() }, {}, { fail("Artwork recovery must not fail the source") }, 0,
+            { emptyMap() }, session::get, session::set, { fail("Artwork recovery must not fail the source") }, 0,
             artworkDirectory = File(fixture.cacheDir, "source-artwork/$id"), artworkStore = store).also(registry::register)
         val policy = ScriptMusicProvider::class.java.getDeclaredField("network").apply { isAccessible = true }
             .get(provider) as ScriptNetworkPolicy
         val field = ScriptNetworkPolicy::class.java.getDeclaredField("client").apply { isAccessible = true }
         val original = field.get(policy) as okhttp3.OkHttpClient
         val catalogCalls = java.util.concurrent.atomic.AtomicInteger()
+        val imagePaths = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val pendingCatalog = CompletableDeferred<Unit>()
+        val releaseCatalog = java.util.concurrent.CountDownLatch(1)
         val image = Base64.getDecoder().decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
         )
@@ -910,14 +1468,27 @@ class ScriptPluginInstrumentedTest {
                 val body = if (request.url.host == "api.example.com") {
                     val trackId = checkNotNull(request.url.queryParameter("id"))
                     val call = catalogCalls.incrementAndGet()
-                    val variant = if (trackId == "rotating" && call == 4) "new" else "original"
-                    """{"trackId":"$trackId","title":"Fixture","artworkUrl":"https://cdn.example.com/$trackId/$variant?token=fixture-private-token"}"""
+                    val current = request.url.queryParameter("session")
+                    if (trackId == "switching" && current == "second") {
+                        pendingCatalog.complete(Unit)
+                        check(releaseCatalog.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    }
+                    val variant = when (trackId) {
+                        "rotating" -> if (call == 4) "new" else "original"
+                        "private" -> if (current == "second") "new" else "original"
+                        else -> "original"
+                    }
+                    val responseId = if (trackId == "mismatched" && current == "second") "another-track" else trackId
+                    """{"trackId":"$responseId","title":"Fixture","artworkUrl":"https://cdn.example.com/$trackId/$variant?token=fixture-private-token"}"""
                         .toResponseBody()
-                } else image.toResponseBody()
+                } else {
+                    imagePaths.add(request.url.encodedPath)
+                    image.toResponseBody()
+                }
                 Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("Fixture")
                     .body(body).build()
             }.build())
-            withTimeout(30_000) {
+            withTimeout(60_000) {
                 for ((index, trackId) in listOf("stable", "rotating").withIndex()) {
                     val ref = TrackRef(provider.id, trackId)
                     val stale = checkNotNull(provider.getTrack(ref)).artworkUrl
@@ -946,8 +1517,54 @@ class ScriptPluginInstrumentedTest {
                     assertEquals(repaired, store.resolve(stale, ref))
                     assertEquals(index * 2 + 2, catalogCalls.get())
                 }
+                val refs = listOf("public", "private", "mismatched", "switching").map { TrackRef(provider.id, it) }
+                val old = refs.associateWith { checkNotNull(provider.getTrack(it)).artworkUrl }
+                suspend fun switchTo(account: String) {
+                    provider.invokeFeature("login", "complete", JsonObject().apply { addProperty("session", account) })
+                    assertEquals(account, session.get()["session"])
+                }
+                switchTo("second")
+                val beforeRepair = catalogCalls.get()
+                imagePaths.clear()
+                val (publicCover, privateCover, mismatched, switching) = refs
+                val oldPublic = old.getValue(publicCover)
+                for (ref in listOf(null, TrackRef("other-source", publicCover.trackId))) {
+                    assertEquals(SourceErrorCode.PERMISSION_DENIED,
+                        (runCatching { store.resolve(oldPublic, ref) }.exceptionOrNull() as? SourceException)?.code)
+                }
+                assertEquals(beforeRepair, catalogCalls.get())
+                assertTrue(imagePaths.isEmpty())
+                for (ref in listOf(publicCover, privateCover)) {
+                    val uri = old.getValue(ref)
+                    val first = async { store.resolve(uri, ref) }
+                    val second = async { store.resolve(uri, ref) }
+                    val repaired = first.await()
+                    assertEquals(repaired, second.await())
+                    assertEquals(ref == publicCover, uri == repaired)
+                    assertEquals(repaired, store.resolve(uri, ref))
+                    assertArrayEquals(image, File(java.net.URI(repaired)).readBytes())
+                }
+                assertEquals(beforeRepair + 2, catalogCalls.get())
+                assertEquals(listOf("/public/original", "/private/new"), imagePaths.toList())
+                val wrongTrack = old.getValue(mismatched)
+                assertEquals(SourceErrorCode.INVALID_RESPONSE,
+                    (runCatching { store.resolve(wrongTrack, mismatched) }.exceptionOrNull() as? SourceException)?.code)
+                assertEquals(SourceErrorCode.PERMISSION_DENIED,
+                    (runCatching { store.resolve(wrongTrack) }.exceptionOrNull() as? SourceException)?.code)
+                val pending = async { store.resolve(old.getValue(switching), switching) }
+                try {
+                    pendingCatalog.await()
+                    switchTo("third")
+                    releaseCatalog.countDown()
+                    assertTrue(runCatching { pending.await() }.exceptionOrNull() is CancellationException)
+                    assertEquals(listOf("/public/original", "/private/new"), imagePaths.toList())
+                } finally {
+                    releaseCatalog.countDown()
+                    pending.cancelAndJoin()
+                }
             }
         } finally {
+            releaseCatalog.countDown()
             field.set(policy, original)
             provider.enabled = false
             PluginSecretStore(fixture).delete(id)
@@ -1039,6 +1656,119 @@ class ScriptPluginInstrumentedTest {
             assertEquals(1, effects)
             assertEquals(SourceStatus.READY, provider.status)
         } finally { directory.deleteRecursively() }
+    }
+
+    @Test
+    fun webProfileFollowsAccountChangesAcrossPluginOperations() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val runtime = ScriptRuntime(context)
+        assumeTrue(runtime.supported)
+        val directory = File(context.cacheDir, "web-account-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        try {
+            File(directory, "index.js").writeText("""globalThis.sourcePlugin = {
+                'catalog.track': function(p) {
+                    return {result:{trackId:p.trackId,title:p.trackId},storage:{session:'catalog'}};
+                },
+                'feature.invoke': function(p) {
+                    if (p.action === 'browser' && !p.parameters['${'$'}continuation']) {
+                        return {hostEffect:{type:'web.auth',parameters:{}},continuation:{}};
+                    }
+                    return {result:{authenticated:true},storage:{session:p.action}};
+                }
+            };""")
+            for (declared in listOf(true, false)) {
+                val manifest = PluginManifest.parse("""{"id":"org.meilox.web-account-$declared","name":"Web account","author":"Tests",
+                    "version":"1","apiVersion":2,"capabilities":["catalog.track","account.get","feature.invoke"],
+                    "features":{"login":["webLogin","browser"]},"sessionKeys":${if (declared) """["session"]""" else "[]"},
+                    "permissions":{"storage":true,"network":["example.com"],"effects":["web.auth"]}}""")
+                var storage = mapOf("session" to "initial")
+                val instance = ProviderInstanceId("script:${manifest.id}:default")
+                fun profile() = SourceWebProfiles.name(context, manifest.providerId, instance)
+                try {
+                    val provider = ScriptMusicProvider(manifest, directory, runtime, true, emptyMap(), { true },
+                        { emptyMap() }, { storage }, { storage = it.toMap() }, { fail("Valid fixture must stay enabled") }, 0,
+                        retireWebSession = { SourceWebProfiles.retire(context, manifest.providerId, instance) })
+                    val initial = profile()
+                    provider.getTrack(TrackRef(manifest.providerId, "one"))
+                    val catalog = profile()
+                    assertNotEquals(initial, catalog)
+                    provider.getTrack(TrackRef(manifest.providerId, "two"))
+                    assertEquals(catalog, profile())
+
+                    provider.invokeFeature("login", "webLogin", JsonObject())
+                    val native = profile()
+                    assertNotEquals(catalog, native)
+                    val registry = ProviderRegistry(listOf(provider))
+                    val executor = com.ljyh.mei.source.core.SourceFeatureExecutor(com.ljyh.mei.source.core.SourceRouter(registry))
+                    val login = executor.execute(provider.id, "login", "browser", allowSessionChange = true,
+                        handler = SourceHostEffectHandler { effect, _ ->
+                            assertEquals("web.auth", effect.type)
+                            SourceHostEffectResult.Success(JsonObject())
+                        })
+                    assertTrue(login.asJsonObject.get("authenticated").asBoolean)
+                    assertEquals("browser", storage["session"])
+                    assertEquals(native, profile())
+                    try {
+                        executor.execute(provider.id, "login", "browser", allowSessionChange = true,
+                            handler = SourceHostEffectHandler { _, _ ->
+                                val browserProfile = profile()
+                                provider.invokeFeature("login", "webLogin", JsonObject())
+                                SourceHostEffectResult.Success(JsonObject()) {
+                                    if (!SourceWebProfiles.active(context, browserProfile)) throw CancellationException()
+                                }
+                            })
+                        fail("A completed browser request cannot reinstate a retired session")
+                    } catch (_: CancellationException) { }
+                    assertEquals("webLogin", storage["session"])
+                } finally { SourceWebProfiles.retire(context, manifest.providerId, instance) }
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test
+    fun migratedNetEaseAccountStaysSignedOutAfterEditingDeviceConfiguration() = runBlocking {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val runtime = ScriptRuntime(base)
+        assumeTrue(runtime.supported)
+        val root = File(base.cacheDir, "account-upgrade-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : android.content.ContextWrapper(base) {
+            override fun getFilesDir() = File(root, "files").apply { mkdirs() }
+            override fun getCacheDir() = File(root, "cache").apply { mkdirs() }
+            override fun getNoBackupFilesDir() = File(root, "private").apply { mkdirs() }
+        }
+        try {
+            val secrets = PluginSecretStore(context)
+            val id = BundledSourceProvisioner.NETEASE_ID
+            secrets.write(id, "config", mapOf("cookie" to "MUSIC_U=fixture-account", "sessionType" to "web"))
+            val archive = File(root, "netease.meisource")
+            base.assets.open("music-sources/netease.meisource").use { input ->
+                archive.outputStream().use { input.copyTo(it) }
+            }
+            val registry = ProviderRegistry(emptyList())
+            val manager = ScriptPluginManager(context, registry, runtime)
+            manager.install(manager.inspect(Uri.fromFile(archive)), approved = true)
+            fun source() = registry.requireProvider(ProviderIds.NETEASE) as ScriptMusicProvider
+            suspend fun authenticated() = source().invokeFeature("login", "sessionState", JsonObject())
+                .asJsonObject.get("authenticated").asBoolean
+            assertTrue(authenticated())
+            assertFalse("cookie" in secrets.read(id, "config"))
+            manager.configure(id, mapOf("deviceId" to "first-device"))
+            assertTrue(authenticated())
+            val profile = SourceWebProfiles.name(context, source().id, source().instanceId)
+            assertTrue(source().invokeFeature("login", "logout", JsonObject()).asBoolean)
+            assertFalse(SourceWebProfiles.active(context, profile))
+            manager.configure(id, mapOf("deviceId" to "second-device"))
+            assertFalse(authenticated())
+            assertEquals("", secrets.read(id, "storage")["cookie"])
+
+            manager.configure(id, mapOf("deviceId" to "second-device", "cookie" to "MUSIC_U=another-account"))
+            val owner = source()
+            val fallbackProfile = SourceWebProfiles.name(context, owner.id, owner.instanceId)
+            manager.clearSession(owner, owner.accountRevision.value)
+            assertFalse(authenticated())
+            assertFalse(SourceWebProfiles.active(context, fallbackProfile))
+            assertEquals(mapOf("deviceId" to "second-device"), manager.configuration(id))
+        } finally { root.deleteRecursively() }
     }
 
     @Test

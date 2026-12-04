@@ -1,13 +1,25 @@
 package com.ljyh.mei.source.update
 
+import com.ljyh.mei.source.api.SourceErrorCode
 import com.ljyh.mei.source.api.SourceException
+import com.ljyh.mei.source.api.SourceStatus
+import com.ljyh.mei.source.script.InstalledPlugin
 import com.ljyh.mei.source.script.PluginConfigField
 import com.ljyh.mei.source.script.PluginManifest
 import com.ljyh.mei.source.script.PluginPermissions
 import com.ljyh.mei.source.script.PluginInstallJournal
 import com.ljyh.mei.source.script.PluginInstallTransaction
+import com.ljyh.mei.source.script.ScriptNetworkPolicy
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
@@ -57,6 +69,149 @@ class SourceUpdatesTest {
         val other = json(listing.copy(packageId = "org.meilox.other")).substringAfter("[").substringBeforeLast("]")
         try { SourceMarketIndex.parse(json().replace("}]}", "},$other]}")); fail("Duplicate provider identity") }
         catch (_: SourceException) { }
+    }
+
+    @Test
+    fun compatibilityListingsPinBytesAndKeepIdentityOnlyWithinTheSameScriptOrigin() {
+        val listing = CompatibilityMarketEntry(
+            "musicfree.fixture", "Fixture", "1.2.3", "musicfree", "https://github.com/Owner/Fixture",
+            "a".repeat(40), "dist/fixture.js", "b".repeat(64),
+        )
+        fun index(vararg items: CompatibilityMarketEntry): String = """{"schemaVersion":1,"scripts":${
+            com.google.gson.Gson().toJson(items)
+        }}"""
+
+        assertEquals(listOf(listing), CompatibilityMarketIndex.parse(index(listing)))
+        assertFalse(listing.isOfficial)
+        assertTrue(listing.copy(repository = "https://github.com/mEiLoX/Script-Collection").isOfficial)
+        assertEquals("https://raw.githubusercontent.com/Owner/Fixture/${listing.revision}/dist/fixture.js", listing.url)
+        assertTrue(listing.packageId.matches(Regex("compat\\.musicfree\\.[a-f0-9]{40}")))
+        val updated = listing.copy(version = "2.0.0", revision = "c".repeat(40), sha256 = "d".repeat(64))
+        assertEquals(listing.packageId, updated.packageId)
+        assertEquals(listing.packageId, listing.copy(repository = "https://github.com/owner/fixture").packageId)
+        assertNotEquals(listing.packageId, listing.copy(repository = "https://github.com/Other/Fixture").packageId)
+        assertNotEquals(listing.packageId, listing.copy(path = "dist/other.js").packageId)
+
+        val invalid = listOf(
+            index(listing.copy(revision = "main")),
+            index(listing.copy(sha256 = "0".repeat(64))),
+            index(listing.copy(repository = "https://github.com.evil.test/Owner/Fixture")),
+            index(listing.copy(path = "dist/../fixture.js")),
+            index(listing.copy(path = "dist/fixture.js?trusted=true")),
+            index(listing.copy(format = "lx")),
+            index(listing, updated),
+            index(listing, updated.copy(id = "musicfree.other", repository = "https://github.com/owner/fixture")),
+            index(listing).replace("\"id\":", "\"id\":\"musicfree.extra\",\"id\":"),
+        )
+        invalid.forEach { json ->
+            val failure = runCatching { CompatibilityMarketIndex.parse(json) }.exceptionOrNull()
+            assertEquals(SourceErrorCode.INVALID_RESPONSE, (failure as? SourceException)?.code)
+        }
+    }
+
+    @Test
+    fun compatibilityUpdatesMatchInstalledMarketAndKnownFileImportsAcrossVersions() {
+        val bundled = CompatibilityMarketEntry("lx.fixture", "Fixture", "1.0.0", "lx",
+            "https://github.com/Owner/Fixture", "a".repeat(40), "fixture.js", "b".repeat(64))
+        val next = bundled.copy(version = "1.1.0", sha256 = "c".repeat(64))
+        fun item(id: String, version: String = bundled.version, remote: List<CompatibilityMarketEntry> = listOf(next)): CompatibilityMarketItem {
+            val manifest = PluginManifest(id = id, name = bundled.name, author = "Fixture", version = version,
+                apiVersion = 2, capabilities = emptySet(), compatibility = bundled.format, compatibilityUpdateId = id)
+            val installed = InstalledPlugin(manifest, false, SourceStatus.DISABLED, null, null, "1")
+            return compatibilityMarketItems(listOf(bundled), remote, listOf(installed)).single()
+        }
+
+        for (id in listOf(bundled.packageId, bundled.manualPackageId)) {
+            val update = item(id)
+            assertEquals(id, update.installedPackageId)
+            assertEquals("1.0.0", update.installedVersion)
+            assertEquals(next, update.entry)
+            assertTrue(update.updateAvailable)
+            assertFalse(item(id, "1.1.0").updateAvailable)
+            assertFalse(item(id, "1.2.0").updateAvailable)
+        }
+        assertFalse(item("compat.lx." + "d".repeat(40)).updateAvailable)
+        assertFalse(item(bundled.packageId, remote = listOf(next.copy(path = "moved.js"))).updateAvailable)
+        assertTrue(item(bundled.packageId, "0.9.0", remote = emptyList()).updateAvailable)
+    }
+
+    @Test
+    fun historicalMarketInstallsKeepTheirOriginAfterBothCatalogDigestsChange() {
+        val legacy = listOf(
+            "navidrome" to "2f1e930e417a72e2a0c870bde45359c442ad139bcf37bfe444df5141fd0cdeb3",
+            "audiomack" to "1b1f49fc1e0aa5933c3b45ce999d975e4f7fc5f69df2a487dd87830555cf01d5",
+        )
+        for ((source, digest) in legacy) {
+            val bundled = CompatibilityMarketEntry("musicfree.$source", source, "2.0.0", "musicfree",
+                "https://github.com/maotoumao/MusicFreePlugins", "a".repeat(40), "dist/$source/index.js", "b".repeat(64))
+            val latest = bundled.copy(version = "3.0.0", sha256 = "c".repeat(64))
+            assertEquals("A fresh file import recognizes the published bytes", bundled.packageId,
+                compatibilityFileUpdateId(bundled.format, digest))
+            fun item(id: String, installedDigest: String): CompatibilityMarketItem {
+                val manifest = PluginManifest(id = id, name = source, author = "Fixture", version = "1.0.0", apiVersion = 2,
+                    capabilities = emptySet(), compatibility = bundled.format,
+                    compatibilityUpdateId = compatibilityFileUpdateId(bundled.format, installedDigest, legacyInstallId = id))
+                val installed = InstalledPlugin(manifest, true, SourceStatus.READY, null, null, "1")
+                return compatibilityMarketItems(listOf(bundled), listOf(latest), listOf(installed)).single()
+            }
+            for (id in listOf(bundled.packageId, "compat.musicfree.${digest.take(40)}")) {
+                val match = item(id, digest)
+                assertEquals(id, match.installedPackageId)
+                assertTrue(match.updateAvailable)
+            }
+            assertNull(item(bundled.packageId, digest.take(40) + "0".repeat(24)).installedPackageId)
+        }
+    }
+
+    @Test
+    fun officialMarketSourcesFollowTheGitHubRepositoryOwner() {
+        val kugou = entry.copy(packageId = "org.meilox.kugou", providerId = "kugou", packagePath = "kugou.meisource",
+            repository = "https://github.com/MeiloX/MeiloX-Kugou-Source",
+            packageUrl = "https://raw.githubusercontent.com/MeiloX/MeiloX-Kugou-Source/HEAD/kugou.meisource")
+        SourceMarketIndex.validate(kugou)
+        assertTrue(kugou.isOfficial)
+
+        val externalId = entry.copy(packageId = "another.publisher.plugin", providerId = "other.plugin",
+            repository = "https://github.com/mEiLoX/Collection", packagePath = "plugins/music/new.meisource",
+            packageUrl = "https://raw.githubusercontent.com/mEiLoX/Collection/HEAD/plugins/music/new.meisource")
+        SourceMarketIndex.validate(externalId)
+        assertTrue(externalId.isOfficial)
+        for (foreign in listOf("https://github.com/MeiloX-Community/Collection", "https://github.com/Another/MeiloX",
+            "https://github.com/Another/MeiloX-Kugou-Source", "https://github.com/NEORUAA/Collection",
+            "https://github.com/MeıloX/Collection", "https://github.com.evil.test/MeiloX/Collection",
+            "https://github.com/MeiloX/Collection/tree/main", "https://github.com/MeiloX/..",
+            "https://github.com/MeiloX/Collection.git")) {
+            assertFalse(foreign, kugou.copy(repository = foreign).isOfficial)
+            assertEquals(foreign, externalId.canonicalOrigin(foreign))
+        }
+        val other = "https://github.com/MeiloX/Another-Plugin"
+        assertEquals(other, externalId.canonicalOrigin(other))
+        assertNull(externalId.canonicalOrigin(null))
+    }
+
+    @Test
+    fun onlyTheTransferredNeteaseAndQqPackagesInheritTheirPreviousOrigin() {
+        val transferred = listOf(
+            listing.copy(packageId = "org.meilox.source.netease", providerId = "netease", packagePath = "netease.meisource",
+                repository = "https://github.com/MeiloX/MeiloX-Netease-Source"),
+            listing.copy(packageId = "org.meilox.qqmusic", providerId = "qqmusic", packagePath = "qq-music.meisource",
+                repository = "https://github.com/MeiloX/MeiloX-QQMusic-Source"),
+        )
+        for (current in transferred) {
+            val old = current.copy(repository = current.repository.replace("/MeiloX/", "/NEORUAA/").lowercase())
+            assertEquals(current, SourceMarketIndex.parse(json(old)).single())
+            val installed = entry.copy(packageId = current.packageId, providerId = current.providerId,
+                repository = current.repository, packagePath = current.packagePath)
+            assertEquals(current.repository, installed.canonicalOrigin(old.repository))
+            for (different in listOf(old.copy(packageId = "other.plugin"), old.copy(providerId = "other.provider"),
+                old.copy(packagePath = "other.meisource"), old.copy(repository = old.repository + "-fork"))) {
+                assertEquals(different, SourceMarketIndex.parse(json(different)).single())
+                val destination = installed.copy(packageId = different.packageId, providerId = different.providerId,
+                    packagePath = different.packagePath)
+                assertTrue(destination.isOfficial)
+                assertEquals(different.repository, destination.canonicalOrigin(different.repository))
+            }
+        }
     }
 
     @Test
@@ -177,5 +332,165 @@ class SourceUpdatesTest {
         advanceUntilIdle()
         waiting!!.join()
         assertEquals("Waiting never replays an operation", 1, calls)
+    }
+
+    @Test
+    fun partialRefreshRetainsOnlyMatchingTransientFailuresForManualRetry() = runTest {
+        val other = listing.copy(packageId = "org.meilox.other", providerId = "other.music")
+        val otherEntry = entry.copy(packageId = other.packageId, providerId = other.providerId)
+        val renamed = listing.copy(name = "Renamed")
+        val items = listOf(renamed, other)
+        for (code in listOf(SourceErrorCode.TIMEOUT, SourceErrorCode.NETWORK)) {
+            val refreshed = resolveMarketListings(items, listOf(entry)) {
+                if (it == renamed) throw SourceException(code)
+                otherEntry
+            }
+            assertEquals(listOf(entry.copy(name = "Renamed"), otherEntry), refreshed.entries)
+            assertEquals(setOf(entry.packageId), refreshed.unresolved)
+        }
+        val changed = listOf(listing.copy(packageId = other.packageId), listing.copy(providerId = other.providerId),
+            listing.copy(repository = other.repository + "-moved"), listing.copy(packagePath = "other.meisource"), listing.copy(apiVersion = 1))
+        for (item in changed) {
+            assertTrue(resolveMarketListings(listOf(item), listOf(entry)) { throw SourceException(SourceErrorCode.NETWORK) }.entries.isEmpty())
+        }
+        for (code in listOf(SourceErrorCode.INVALID_RESPONSE, SourceErrorCode.NOT_FOUND, SourceErrorCode.PERMISSION_DENIED)) {
+            assertTrue(resolveMarketListings(listOf(listing), listOf(entry)) { throw SourceException(code) }.entries.isEmpty())
+        }
+        val removed = resolveMarketListings(emptyList(), listOf(entry)) { error("Delisted package") }
+        assertTrue(removed.entries.isEmpty())
+    }
+
+    @Test
+    fun githubFileFallbackKeepsTheRepositoryPathRevisionAndResponseChecks() = runTest {
+        val calls = mutableListOf<okhttp3.Request>()
+        val policy = ScriptNetworkPolicy(marketHosts)
+        var rawStatus = 503
+        val client = policy.marketClient().newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            calls += request
+            val available = request.url.host == "api.github.com"
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(if (available) 200 else rawStatus).message("Fixture")
+                .body((if (available) json() else "").toResponseBody()).build()
+        }.build()
+        assertNull(client.proxy)
+        java.net.ProxySelector.getDefault()?.let { assertSame(it, client.proxySelector) }
+        assertEquals(json(), SourceMarketTransport(policy, client).index(null).json)
+        assertEquals(listOf(SourceMarketIndex.URL,
+            "https://api.github.com/repos/MeiloX/MeiloX-Source-Registry/contents/index.json?ref=main"),
+            calls.map { it.url.toString() })
+        assertEquals("application/vnd.github.raw+json", calls.last().header("Accept"))
+        rawStatus = 404
+        val compatibility = okhttp3.Request.Builder().url(CompatibilityMarketIndex.URL).build()
+        assertEquals(200, policy.readMarketFile(client, compatibility) { response, _ ->
+            if (response.code == 404) null else response.code
+        })
+        assertEquals("/repos/MeiloX/MeiloX-Source-Registry/contents/compatibility.json", calls.last().url.encodedPath)
+
+        val before = "https://api.github.com/repos/Owner/Source/commits?path=source.meisource&per_page=1".toHttpUrl()
+        val moved = "https://api.github.com/repositories/1234/commits?path=source.meisource&per_page=1".toHttpUrl()
+        assertTrue(isGitHubRepositoryRedirect(before, moved))
+        assertFalse(isGitHubRepositoryRedirect(before, moved.newBuilder().host("another.example").build()))
+        assertFalse(isGitHubRepositoryRedirect(before, moved.newBuilder().encodedPath("/repositories/1234/issues").build()))
+        assertFalse(isGitHubRepositoryRedirect(before, moved.newBuilder().query("path=other.meisource").build()))
+    }
+
+    @Test
+    fun marketTransportPinsCommitFallsBackOnTransientFailuresAndVerifiesChecksum() = runTest {
+        fun archiveBytes(version: String, padding: Int = 0): ByteArray {
+            val out = ByteArrayOutputStream()
+            ZipOutputStream(out).use { zip ->
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                zip.write(
+                    """{"id":"${listing.packageId}","providerId":"${listing.providerId}","version":"$version","apiVersion":${listing.apiVersion}}"""
+                        .toByteArray(Charsets.UTF_8),
+                )
+                if (padding > 0) zip.write(ByteArray(padding) { ' '.code.toByte() })
+                zip.closeEntry()
+            }
+            return out.toByteArray()
+        }
+
+        val sha = "a".repeat(40)
+        val packageV1 = archiveBytes("1.2.3")
+        val packageV2 = archiveBytes("1.2.4")
+        var apiCode: Int? = 200
+        var apiBody = """[{"sha":"$sha"}]"""
+        var rawBytes = packageV1
+        val seenRawUrls = mutableListOf<String>()
+        val policy = ScriptNetworkPolicy(listOf("raw.githubusercontent.com", "api.github.com"))
+        val client = policy.client.newBuilder()
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val url = request.url.toString()
+                when (request.url.host) {
+                    "api.github.com" -> {
+                        val code = apiCode ?: throw java.net.SocketTimeoutException()
+                        Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                            .code(code).message(if (code == 200) "OK" else "Error")
+                            .body(apiBody.toResponseBody("application/json".toMediaType())).build()
+                    }
+                    "raw.githubusercontent.com" -> {
+                        seenRawUrls += url
+                        Response.Builder()
+                            .request(request)
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(rawBytes.toResponseBody("application/octet-stream".toMediaType()))
+                            .build()
+                    }
+                    else -> error("Unexpected host: ${request.url.host}")
+                }
+            }
+            .build()
+        val transport = SourceMarketTransport(policy, client)
+
+        val pinned = transport.resolve(listing)
+        assertEquals("https://raw.githubusercontent.com/Owner/Fixture/$sha/${listing.packagePath}", pinned.packageUrl)
+        assertEquals("1.2.3", pinned.version)
+        rawBytes = archiveBytes("1.2.3", padding = 64 * 1024)
+        assertTrue(rawBytes.size < 64 * 1024)
+        val oversized = runCatching { transport.resolve(listing) }.exceptionOrNull() as SourceException
+        assertEquals(SourceErrorCode.INVALID_RESPONSE, oversized.code)
+        rawBytes = packageV1
+
+        for (transient in listOf(403, 408, 429, 503, null)) {
+            apiCode = transient
+            apiBody = """{"message":"temporarily unavailable"}"""
+            val fallback = transport.resolve(listing)
+            assertEquals("https://raw.githubusercontent.com/Owner/Fixture/HEAD/${listing.packagePath}", fallback.packageUrl)
+            val destination = File.createTempFile("source-market-test-", ".meisource")
+            try {
+                rawBytes = packageV2
+                try {
+                    transport.download(fallback, destination)
+                    fail("HEAD payload drift must fail checksum verification")
+                } catch (error: SourceException) {
+                    assertEquals(SourceErrorCode.INVALID_RESPONSE, error.code)
+                    assertFalse(destination.exists())
+                }
+                rawBytes = packageV1
+                transport.download(fallback, destination)
+                assertTrue(packageV1.contentEquals(destination.readBytes()))
+            } finally {
+                destination.delete()
+            }
+        }
+
+        val failureCodes = mapOf(200 to SourceErrorCode.INVALID_RESPONSE, 400 to SourceErrorCode.INVALID_RESPONSE,
+            404 to SourceErrorCode.NOT_FOUND, 410 to SourceErrorCode.NOT_FOUND)
+        for ((failureCode, expected) in failureCodes) {
+            apiCode = failureCode
+            apiBody = """{"message":"error"}"""
+            val rawCountBefore = seenRawUrls.size
+            try {
+                transport.resolve(listing)
+                fail("HTTP $failureCode must fail closed without falling back to HEAD")
+            } catch (error: SourceException) {
+                assertEquals(expected, error.code)
+                assertEquals(rawCountBefore, seenRawUrls.size)
+            }
+        }
     }
 }

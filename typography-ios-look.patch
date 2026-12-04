@@ -1,6 +1,360 @@
+--- a/README.md
++++ b/README.md
+@@ -75,9 +75,10 @@
+ - [MeloX](https://github.com/youshen2/MeloX) 的相关参考代码遵循其项目的 GPLv3 条款；
+ - [Glasmio](https://github.com/NEORUAA/Glasmio) 遵循 Apache License 2.0，其保留的第三方代码来源与署名见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)；
+ - [amll-ttml-db](https://github.com/Steve-xmh/amll-ttml-db) 与 [accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) 遵循各自仓库公布的许可证和署名要求；
+-- BeatNet 模型、音频指纹运行时、ONNX Runtime、PV Tool 衍生内容及其它随项目分发的组件，遵循其各自的许可证、版权声明和再分发限制。
++- BeatNet 模型、音频指纹运行时、ONNX Runtime、PV Tool 衍生内容及其它随项目分发的组件，遵循其各自的许可证、版权声明和再分发限制；
++- 字体：`res/font/sf_pro.ttf`（SF Pro）与 `res/font/pingfang_sc_*.ttf`（PingFang SC）为 Apple 的专有字体，版权归 Apple 所有，**不随本项目的 GPLv3 授权**，仅限本地个人构建使用；公开发布前必须删除或替换为可再分发的字体。
+ 
+-完整的来源、版权归属、许可证链接和特殊再分发要求请阅读 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。其中 `res/font/sf_pro.ttf` 仅作为个人项目资源使用；请勿从构建产物中单独提取或再分发，公开发布构建版本前请重新核对 Apple 的字体许可条款。
++完整的来源、版权归属、许可证链接和特殊再分发要求请阅读 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。其中 `res/font/sf_pro.ttf` 与 `res/font/pingfang_sc_*.ttf` 仅作为个人项目资源使用；请勿从构建产物中单独提取或再分发，公开发布构建版本前请重新核对 Apple 的字体许可条款。
+ 
+ ## 软件界面预览
+ 
+@@ -148,6 +149,12 @@
+ 
+ 本项目仅用于学习、研究和个人使用。使用本项目访问各三方音源提供的服务时，请遵守当地法律法规、音乐服务条款及相关版权要求。项目维护者不对第三方服务的可用性、账号状态或音乐内容承担责任。
+ 
++**关于字体：** 为还原 iOS 排版，本项目在 `app/src/main/res/font/` 中内置了 Apple 的 **SF Pro**（来自 Apple 官方 SF Pro 下载包）和 **PingFang SC**（由 `PingFang.ttc` 拆分）。这两套字体均为 Apple 的专有字体，版权归 Apple 所有，**不随本项目源码的 GPLv3 许可一同授权**，仅限在本地个人构建中使用。请勿将包含上述字体的源码包或安装包公开发布、再分发或用于商业用途；如需公开发布构建版本，请先删除这些字体文件，替换为你拥有合法授权的字体（例如 SIL OFL 授权的 Noto Sans SC / 思源黑体）。
++
++本项目与 Apple 不存在任何隶属、授权或赞助关系。Apple、Apple Music、iOS、SF Pro、PingFang 等名称与商标归 Apple Inc. 所有。本项目不提供任何音乐资源，音乐内容及相关版权归各自权利人所有。
++
++使用本项目所构建软件产生的一切后果（包括但不限于账号异常、数据丢失、设备故障或法律风险）由使用者自行承担，项目维护者不承担任何责任。
++
+ 如果你发现侵权内容、许可证遗漏或不准确的第三方声明，欢迎通过 [Issues](https://github.com/NEORUAA/MeiloX/issues) 联系维护者。
+ 
+ <div align="center">
+--- a/README_en-US.md
++++ b/README_en-US.md
+@@ -77,7 +77,7 @@
+ - [amll-ttml-db](https://github.com/Steve-xmh/amll-ttml-db) and [accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) follow the licenses and attribution requirements published in their respective repositories;
+ - The BeatNet model, audio fingerprint runtime, ONNX Runtime, PV Tool-derived content, and other distributed components are subject to their respective licenses, copyright notices, and redistribution restrictions.
+ 
+-See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for complete source, copyright, license, and redistribution details. The `res/font/sf_pro.ttf` font is used solely as a personal project resource. Do not extract or redistribute it separately from build artifacts, and review Apple's font license terms before publicly releasing a build.
++See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for complete source, copyright, license, and redistribution details. The `res/font/sf_pro.ttf` (SF Pro) and `res/font/pingfang_sc_*.ttf` (PingFang SC) fonts are Apple proprietary and used solely as personal project resources; they are not covered by this project's GPLv3 license. Do not extract or redistribute them separately from build artifacts, and replace them with licensed-able fonts before publicly releasing a build.
+ 
+ ## Screenshots
+ 
+@@ -147,6 +147,12 @@
+ 
+ This project is intended for learning, research, and personal use only. When using it to access services through third-party music sources, comply with local laws, the applicable music service terms, and copyright requirements. The maintainers are not responsible for third-party service availability, account status, or music content.
+ 
++**About the fonts:** to match iOS typography, this project bundles Apple's **SF Pro** (from Apple's official SF Pro download) and **PingFang SC** (split out of `PingFang.ttc`) under `app/src/main/res/font/`. Both are proprietary Apple fonts; all rights belong to Apple and they are **not** covered by this project's GPLv3 license. They are included for local, personal builds only. Do not publish, redistribute, or commercially use source archives or APKs that contain them; before any public release, delete these font files and substitute fonts you are licensed to redistribute (for example Noto Sans SC / Source Han Sans under the SIL OFL).
++
++This project is not affiliated with, authorized by, or sponsored by Apple. Apple, Apple Music, iOS, SF Pro, and PingFang are trademarks of Apple Inc. No music content is distributed with this project; all rights remain with their respective owners.
++
++Any consequence of using software built from this project (including but not limited to account issues, data loss, device malfunction, or legal risk) is borne solely by the user; the maintainers accept no liability.
++
+ If you find infringing content, missing license information, or inaccurate third-party notices, please contact the maintainers through [Issues](https://github.com/NEORUAA/MeiloX/issues).
+ 
+ <div align="center">
+--- a/README_ja-JP.md
++++ b/README_ja-JP.md
+@@ -78,7 +78,7 @@
+ - [amll-ttml-db](https://github.com/Steve-xmh/amll-ttml-db) と [accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) は、それぞれのリポジトリで公表されているライセンスと帰属要件に従います
+ - BeatNet モデル、音声フィンガープリントランタイム、ONNX Runtime、PV Tool の派生コンテンツ、その他プロジェクトと共に配布されるコンポーネントは、それぞれのライセンス、著作権表示、再配布制限に従います
+ 
+-完全な出典、著作権の帰属、ライセンスへのリンク、特別な再配布要件については [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) をお読みください。なお `res/font/sf_pro.ttf` は個人プロジェクトのリソースとしてのみ使用しています。ビルド成果物から単独で抽出したり、再配布したりしないでください。ビルド版を公開する前に、Apple のフォントライセンス条項を再確認してください。
++完全な出典、著作権の帰属、ライセンスへのリンク、特別な再配布要件については [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) をお読みください。なお `res/font/sf_pro.ttf`（SF Pro）と `res/font/pingfang_sc_*.ttf`（PingFang SC）は Apple の専有フォントであり、本プロジェクトの GPLv3 ライセンスの対象外です。個人プロジェクトのリソースとしてのみ使用しています。ビルド成果物から単独で抽出したり、再配布したりしないでください。公開ビルドの前に、再配布可能なフォントへ置き換えてください。
+ 
+ ## 画面プレビュー
+ 
+@@ -146,8 +146,15 @@
+ 
+ ## 免責事項
+ 
++本プロジェクトは、学習と研究および個人的利用を目的としています。本プロジェクトを使用して NetEase Cloud Music のサービスにアクセスする際は、現地の法令と当該音楽サービスの利用規約、関連する著作権要件を遵守してください。プロジェクトの管理者は、サードパーティーサービスの利用、アカウントの状態、音楽コンテンツについて一切の責任を負いません。
+ 
+ 本プロジェクトは、学習と研究および個人的利用を目的としています。サードパーティ製の音源を通じて各サービスを利用する際は、現地の法令、各音楽サービスの利用規約、著作権に関する要件を遵守してください。プロジェクトの管理者は、サードパーティのサービスの提供状況、アカウントの状態、音楽コンテンツについて責任を負いません。
++
++**フォントについて：** iOS の組版を再現するため、本プロジェクトは `app/src/main/res/font/` に Apple の **SF Pro**（Apple 公式の SF Pro 配布パッケージより）と **PingFang SC**（`PingFang.ttc` から抽出）を同梱しています。いずれも Apple の専有フォントであり、著作権は Apple に帰属します。本プロジェクトの GPLv3 ライセンスの対象では**ありません**。ローカルでの個人的なビルドにのみ使用してください。これらのフォントを含むソースアーカイブや APK を公開・再配布・商業利用しないでください。公開ビルドを行う場合は、これらのフォントファイルを削除し、再配布が許諾されたフォント（SIL OFL の Noto Sans SC / 源ノ角ゴシックなど）に置き換えてください。
++
++本プロジェクトは Apple と提携・承認・スポンサー関係にありません。Apple、Apple Music、iOS、SF Pro、PingFang は Apple Inc. の商標です。本プロジェクトは音楽コンテンツを提供せず、その権利は各権利者に帰属します。
++
++本プロジェクトからビルドしたソフトウェアの使用によって生じたいかなる結果（アカウントの問題、データ損失、端末の故障、法的リスクを含みますがこれらに限りません）も利用者の責任であり、管理者は一切の責任を負いません。
+ 
+ 権利侵害のコンテンツ、ライセンスの記載漏れ、不正確な第三者に関する記述を発見した場合は [Issues](https://github.com/NEORUAA/MeiloX/issues) からメンテナにご連絡ください。
+ 
+--- a/THIRD_PARTY_NOTICES
++++ b/THIRD_PARTY_NOTICES
+@@ -194,6 +194,12 @@
+ and public distribution of builds requires a fresh review of Apple's font
+ license terms. Apple retains all rights in SF Pro.
+ 
++PingFang SC (personal builds only)
++----------------------------------
++`res/font/pingfang_sc_*.ttf` are extracted from Apple's PingFang.ttc so Chinese text renders
++with the same family iOS uses. PingFang is Apple proprietary: these files are for private,
++personal builds only and must be removed or replaced before any public distribution.
++
+ QR Code Generator
+ -----------------
+ The source sign-in screen encodes QR codes locally with Project Nayuki's
+--- a/app/src/main/java/com/ljyh/mei/constants/PreferenceKeys.kt
++++ b/app/src/main/java/com/ljyh/mei/constants/PreferenceKeys.kt
+@@ -51,9 +51,12 @@
+ val DynamicThemeKey = booleanPreferencesKey("dynamicTheme")
+ const val DefaultAccentColorArgb = 0xFFFF3B30L
+ val AccentColorKey = longPreferencesKey("accentColor")
+-const val DefaultInterfaceLetterSpacing = 0.4f
++/** 0 keeps each iOS text style's own Apple tracking; any other value overrides all styles. */
++const val DefaultInterfaceLetterSpacing = 0f
+ const val MaxInterfaceLetterSpacing = 1.4f
+-val InterfaceLetterSpacingKey = floatPreferencesKey("interfaceLetterSpacing")
++// v2: the setting used to be a flat override whose default was 0.4. A stored 0.4 would keep
++// every style looser than iOS, so the key is bumped to drop those stale values once.
++val InterfaceLetterSpacingKey = floatPreferencesKey("interfaceLetterSpacingV2")
+ val PlayerActionKey = stringPreferencesKey("playerBottomAction")
+ 
+ val NormalLyricTextSizeKey = stringPreferencesKey("lyricTextSize")
+--- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/LiquidLyricsViews.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/LiquidLyricsViews.kt
+@@ -1,5 +1,6 @@
+ package com.ljyh.mei.ui.component.player.component
+ 
++import com.ljyh.mei.ui.theme.SfProDisplay
+ import androidx.compose.animation.core.animateFloatAsState
+ import androidx.compose.foundation.Canvas
+ import androidx.compose.foundation.background
+@@ -164,7 +165,7 @@
+                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold, fontSize = mainLyricSize),
+                     )
+                 } else {
+-                    Text(line.content(), fontWeight = FontWeight.Bold, fontSize = mainLyricSize, lineHeight = 31.sp)
++                    Text(line.content(), fontWeight = FontWeight.Bold, fontSize = mainLyricSize, lineHeight = 31.sp, fontFamily = SfProDisplay)
+                 }
+                 if (showRomanization) line.phonetic()?.takeIf(String::isNotBlank)?.let {
+                     Text(it, color = Color.White.copy(alpha = 0.72f), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp)
+@@ -208,7 +209,7 @@
+                 ),
+                 verticalArrangement = Arrangement.spacedBy(10.dp),
+             ) {
+-                Text(line.content(), color = Color(0xFF8BFFB0), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black)
++                Text(line.content(), color = Color(0xFF8BFFB0), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black, fontFamily = SfProDisplay)
+                 if (showRomanization) line.phonetic()?.let { Text(it.uppercase(), color = Color(0xFFFFB1D6), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp) }
+                 if (showTranslation) line.translation()?.let { Text(it, color = Color.White.copy(.7f), fontSize = 15.sp) }
+             }
+@@ -253,7 +254,7 @@
+                 shape = ContinuousRoundedRectangle(30.dp),
+             ) {
+                 Column(Modifier.padding(horizontal = 22.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+-                    Text(it.content(), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black)
++                    Text(it.content(), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black, fontFamily = SfProDisplay)
+                     if (showRomanization) it.phonetic()?.let { text -> Text(text, color = Color(0xFFFFD4E2), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp) }
+                     if (showTranslation) it.translation()?.let { text -> Text(text, color = Color.White.copy(.72f), fontSize = 15.sp) }
+                 }
+@@ -310,7 +311,7 @@
+                 horizontalAlignment = Alignment.CenterHorizontally,
+                 verticalArrangement = Arrangement.spacedBy(8.dp),
+             ) {
+-                Text(it.content(), textAlign = TextAlign.Center, fontSize = mainLyricSize, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
++                Text(it.content(), textAlign = TextAlign.Center, fontSize = mainLyricSize, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = Color.White, fontFamily = SfProDisplay)
+                 if (showRomanization) it.phonetic()?.let { text -> Text(text, color = Color(0xFF87E8FF), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp, textAlign = TextAlign.Center) }
+                 if (showTranslation) it.translation()?.let { text -> Text(text, color = Color.White.copy(.68f), fontSize = 15.sp, textAlign = TextAlign.Center) }
+             }
+--- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/LyricScreen.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/LyricScreen.kt
+@@ -100,6 +100,7 @@
+ import com.ljyh.mei.ui.component.utils.LifecycleStartedEffect
+ import com.ljyh.mei.ui.model.LyricData
+ import com.ljyh.mei.ui.model.LyricSource
++import com.ljyh.mei.ui.theme.withIosOpticalSize
+ import com.ljyh.mei.utils.lyric.KaraokeRenderTimeWindow
+ import com.ljyh.mei.utils.lyric.karaokeRenderTimeWindow
+ import com.ljyh.mei.utils.lyric.lyricStorageKey
+@@ -191,12 +192,12 @@
+         fontSize = primarySize,
+         fontWeight = FontWeight(primaryWeight.coerceIn(100, 900)),
+         textMotion = TextMotion.Animated,
+-    )
++    ).withIosOpticalSize()
+     val translationTextStyle = LocalTextStyle.current.copy(
+         fontSize = translationSize,
+         fontWeight = FontWeight(translationWeight.coerceIn(100, 900)),
+         textMotion = TextMotion.Animated,
+-    )
++    ).withIosOpticalSize()
+     val textMeasurer = rememberTextMeasurer()
+     val density = LocalDensity.current
+     val mainLyricAnchor = mainLyricAnchorFraction ?: if (centerMainLyric || floatingLyrics) 0.5f else null
+--- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/PlayerLyricsView.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/PlayerLyricsView.kt
+@@ -21,6 +21,8 @@
+ 
+ package com.ljyh.mei.ui.component.player.component
+ 
++import com.ljyh.mei.ui.theme.withIosOpticalSize
++import androidx.compose.animation.AnimatedVisibility
+ import android.text.TextDirectionHeuristics
+ import androidx.compose.animation.Crossfade
+ import androidx.compose.animation.ExperimentalAnimationApi
+@@ -197,12 +199,12 @@
+         fontSize = 34.sp,
+         fontWeight = FontWeight.Bold,
+         textMotion = TextMotion.Animated,
+-    ),
++    ).withIosOpticalSize(),
+     accompanimentLineTextStyle: TextStyle = LocalTextStyle.current.copy(
+         fontSize = 20.sp,
+         fontWeight = FontWeight.Bold,
+         textMotion = TextMotion.Animated,
+-    ),
++    ).withIosOpticalSize(),
+     textColor: Color = Color.White,
+     phoneticTextStyle: TextStyle = lyricPhoneticStyle(normalLineTextStyle),
+     blendMode: BlendMode = BlendMode.Plus,
+--- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/applemusic/AppleMusicPlayer.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/applemusic/AppleMusicPlayer.kt
+@@ -643,12 +643,10 @@
+                 // Metadata endpoints remain resident while the queue owns its interactive row.
+                 mediaMetadata?.let { metadata ->
+                     if (showAlbumInfo) {
+-                        val albumTitleStyle = MaterialTheme.typography.titleMedium.copy(
+-                            fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold,
+-                        )
+-                        val albumArtistStyle = MaterialTheme.typography.bodyMedium.copy(
+-                            fontSize = 17.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal,
+-                        )
++                        // iOS lays the now-playing header out with Title 2 (22 pt bold, display
++                        // cut) for the track and Body (17 pt) for the artist line.
++                        val albumTitleStyle = MaterialTheme.typography.headlineSmall
++                        val albumArtistStyle = MaterialTheme.typography.bodyLarge
+                         // Anchor the row independently of fallback-font text height, like the lyric header.
+                         val albumInfoHeight = with(density) {
+                             maxOf(
+--- a/app/src/main/java/com/ljyh/mei/ui/screen/account/ListeningStatsScreen.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/screen/account/ListeningStatsScreen.kt
+@@ -1,5 +1,6 @@
+ package com.ljyh.mei.ui.screen.account
+ 
++import com.ljyh.mei.ui.theme.SfProDisplay
+ import io.github.neoruaa.glasmio.core.swipeBackExcluded
+ import androidx.compose.foundation.Canvas
+ import androidx.compose.foundation.clickable
+@@ -241,7 +242,7 @@
+             Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                 Text(stringResource(R.string.listening_stats_duration), color = colors.secondaryContent,
+                     style = MaterialTheme.typography.bodyMedium)
+-                Text(listeningDuration(report.totalMinutes, hasSeconds = !isNetease && report.listenedDays > 0), fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
++                Text(listeningDuration(report.totalMinutes, hasSeconds = !isNetease && report.listenedDays > 0), fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold, fontFamily = SfProDisplay)
+                 Text(stringResource(R.string.listening_stats_days, report.listenedDays), color = colors.secondaryContent,
+                     style = MaterialTheme.typography.bodyMedium)
+             }
+--- a/app/src/main/java/com/ljyh/mei/ui/screen/artist/ArtistScreen.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/screen/artist/ArtistScreen.kt
+@@ -1,5 +1,6 @@
+ package com.ljyh.mei.ui.screen.artist
+ 
++import com.ljyh.mei.ui.theme.withIosOpticalSize
+ import com.ljyh.mei.ui.component.item.TrackMenuAnchorState
+ import com.ljyh.mei.ui.component.item.trackPressViewport
+ import com.ljyh.mei.ui.component.home.homeArtworkBorder
+@@ -931,7 +932,7 @@
+         ) {
+             Text(
+                 title,
+-                style = if (landscape) MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp, lineHeight = 24.sp)
++                style = if (landscape) MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp, lineHeight = 24.sp).withIosOpticalSize()
+                     else MaterialTheme.typography.titleMedium,
+                 fontWeight = FontWeight.Bold,
+             )
+--- a/app/src/main/java/com/ljyh/mei/ui/screen/playlist/component/PlaylistHeader.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/screen/playlist/component/PlaylistHeader.kt
+@@ -1,5 +1,6 @@
+ package com.ljyh.mei.ui.screen.playlist.component
+ 
++import com.ljyh.mei.ui.theme.withIosOpticalSize
+ import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+ import com.ljyh.mei.ui.component.home.homeArtworkBorder
+ import androidx.compose.foundation.background
+@@ -113,7 +114,7 @@
+     val canScrollActions = horizontal || allowActionScroll
+     val preferredPlayWidth = if (horizontal) 180.dp else 148.dp
+     val playLabel = stringResource(R.string.pip_play)
+-    val playTextStyle = if (horizontal) IosTypography.headline.copy(fontSize = 20.sp, lineHeight = 24.sp)
++    val playTextStyle = if (horizontal) IosTypography.headline.copy(fontSize = 20.sp, lineHeight = 24.sp).withIosOpticalSize()
+         else IosTypography.headline
+     val playIconSize = if (horizontal) 18.dp else 16.dp
+     val playIconSpacing = 6.dp
+--- a/app/src/main/java/com/ljyh/mei/ui/screen/setting/AppearanceSettings.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/screen/setting/AppearanceSettings.kt
+@@ -390,7 +390,9 @@
+     var draftSpacing by remember { mutableStateOf<Float?>(null) }
+     val displayedSpacing = draftSpacing ?: spacing
+     val title = stringResource(R.string.appearance_letter_spacing)
+-    val valueLabel = stringResource(R.string.appearance_letter_spacing_value, displayedSpacing)
++    // A zero spacing is not "no tracking": every style keeps the tracking Apple's design uses.
++    val valueLabel = if (displayedSpacing == 0f) stringResource(R.string.appearance_letter_spacing_ios)
++        else stringResource(R.string.appearance_letter_spacing_value, displayedSpacing)
+ 
+     SettingsCard(Modifier.fillMaxWidth()) {
+         Column(Modifier.fillMaxWidth().padding(14.dp)) {
+--- a/app/src/main/java/com/ljyh/mei/ui/screen/source/SourceBrowseScreen.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/screen/source/SourceBrowseScreen.kt
+@@ -1,5 +1,6 @@
+ package com.ljyh.mei.ui.screen.source
+ 
++import com.ljyh.mei.ui.theme.SfProDisplay
+ import com.ljyh.mei.ui.component.MeiloXProgressIndicator
+ import com.ljyh.mei.ui.component.item.TrackMenuAnchorState
+ import com.ljyh.mei.ui.component.item.rememberTrackMenuAnchorState
+@@ -411,6 +412,7 @@
+             color = MaterialTheme.colorScheme.onBackground,
+             fontWeight = FontWeight.Bold,
+             fontSize = 20.sp,
++            fontFamily = SfProDisplay,
+             maxLines = 1,
+             overflow = TextOverflow.Ellipsis,
+         )
+--- a/app/src/main/java/com/ljyh/mei/ui/theme/Theme.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/theme/Theme.kt
+@@ -17,7 +17,9 @@
+ import androidx.compose.runtime.staticCompositionLocalOf
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.TextUnit
+ import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.isSpecified
+ import androidx.compose.ui.unit.sp
+ import com.kyant.capsule.ContinuousRoundedRectangle
+ import com.ljyh.mei.constants.DefaultInterfaceLetterSpacing
+@@ -41,7 +43,9 @@
+ /** Raw custom or dynamic accent; null selects the current mode's default accent. */
+ val LocalAccentSeedColor = staticCompositionLocalOf<Color?> { null }
+ private val LocalDynamicAccent = staticCompositionLocalOf { false }
+-val LocalInterfaceLetterSpacing = compositionLocalOf { DefaultInterfaceLetterSpacing.sp }
++
++/** Unspecified keeps each text style's iOS tracking; a value overrides every style globally. */
++val LocalInterfaceLetterSpacing = compositionLocalOf { TextUnit.Unspecified }
+ 
+ private val AppShapes = GlasmioShapes(
+     extraSmall = ContinuousRoundedRectangle(2.dp),
+@@ -65,10 +69,16 @@
+     dynamicAccent: Boolean = LocalDynamicAccent.current,
+     content: @Composable () -> Unit,
+ ) {
+-    val savedLetterSpacing by rememberPreference(InterfaceLetterSpacingKey, LocalInterfaceLetterSpacing.current.value)
+-    val letterSpacing = (savedLetterSpacing.takeIf { it.isFinite() }
+-        ?: DefaultInterfaceLetterSpacing).coerceIn(0f, MaxInterfaceLetterSpacing).sp
+-    val typography = remember(letterSpacing) { appTypography(letterSpacing) }
++    val inheritedLetterSpacing = LocalInterfaceLetterSpacing.current
++    val savedLetterSpacing by rememberPreference(
++        InterfaceLetterSpacingKey,
++        if (inheritedLetterSpacing.isSpecified) inheritedLetterSpacing.value else DefaultInterfaceLetterSpacing,
++    )
++    val letterSpacingValue = (savedLetterSpacing.takeIf { it.isFinite() }
++        ?: DefaultInterfaceLetterSpacing).coerceIn(0f, MaxInterfaceLetterSpacing)
++    // Zero follows Apple's per-style tracking table; anything else is a deliberate global override.
++    val letterSpacing = if (letterSpacingValue == 0f) TextUnit.Unspecified else letterSpacingValue.sp
++    val typography = remember { appTypography() }
+     // A source change must not expose an uncorrected frame of the previous cover color.
+     val animatedSeed by key(dynamicAccent) {
+         animateColorAsState(seedColor, tween(600), label = "iOS accent")
 --- a/app/src/main/java/com/ljyh/mei/ui/theme/Type.kt
 +++ b/app/src/main/java/com/ljyh/mei/ui/theme/Type.kt
-@@ -13,38 +13,95 @@
+@@ -13,32 +13,99 @@
  import androidx.compose.ui.text.font.FontVariation
  import androidx.compose.ui.text.font.FontWeight
  import androidx.compose.ui.unit.TextUnit
@@ -8,12 +362,7 @@
  import androidx.compose.ui.unit.sp
  import com.ljyh.mei.R
  
--private val sfProWeights = listOf(
--    FontWeight.Light,
--    FontWeight.Normal,
--    FontWeight.Medium,
--    FontWeight.SemiBold,
--    FontWeight.Bold,
+-private val sfProWeights = (100..900 step 100).map(::FontWeight)
 +/**
 + * iOS renders SF Pro with two optical sizes: SF Pro Text up to 17 pt and SF Pro Display from
 + * 20 pt. The bundled variable font defaults to the display cut (opsz 28), so a family that does
@@ -27,17 +376,21 @@
 +private const val TextOpticalSize = 17
 +private const val DisplayOpticalSize = 28
 +private const val OpticalSizeBreakpoint = 20
-+
+ 
+-private class SfProFont(override val weight: FontWeight) : AndroidFont(
 +/** SF Pro's real 'wght' stops; Compose's Medium and SemiBold resolve onto 510 and 590. */
 +private val sfProWeightAxes = listOf(
++    FontWeight(100) to 100,
++    FontWeight(200) to 200,
 +    FontWeight(300) to 300,
 +    FontWeight(400) to 400,
 +    FontWeight(510) to 510,
 +    FontWeight(590) to 590,
 +    FontWeight(700) to 700,
- )
- 
--private class SfProFont(override val weight: FontWeight) : AndroidFont(
++    FontWeight(800) to 800,
++    FontWeight(900) to 900,
++)
++
 +private class SfProFont(
 +    override val weight: FontWeight,
 +    val opticalSize: Int,
@@ -106,7 +459,7 @@
          // Symbols keep their single-face weight resolution and share the text font's buffer.
          return Typeface.CustomFallbackBuilder(PlatformFontFamily.Builder(regular).build())
              .setStyle(regular.style)
-@@ -53,26 +110,10 @@
+@@ -47,26 +114,10 @@
      }
  
      @Synchronized
@@ -136,7 +489,7 @@
  
      override suspend fun awaitLoad(context: Context, font: AndroidFont): Typeface =
          loadBlocking(context, font)
-@@ -81,26 +122,65 @@
+@@ -75,26 +126,65 @@
  internal fun sfProSymbolTypeface(context: Context): Typeface =
      SfProFontLoader.getSymbolTypeface(context)
  
@@ -223,83 +576,9 @@
 +    labelMedium = iosTextStyle(12, 16, FontWeight.Normal, Caption1Tracking),
 +    labelSmall = iosTextStyle(11, 13, FontWeight(510), Caption2Tracking),
 +)
---- a/app/src/main/java/com/ljyh/mei/ui/theme/Theme.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/theme/Theme.kt
-@@ -17,7 +17,9 @@
- import androidx.compose.runtime.staticCompositionLocalOf
- import androidx.compose.ui.graphics.Color
- import androidx.compose.ui.platform.LocalContext
-+import androidx.compose.ui.unit.TextUnit
- import androidx.compose.ui.unit.dp
-+import androidx.compose.ui.unit.isSpecified
- import androidx.compose.ui.unit.sp
- import com.kyant.capsule.ContinuousRoundedRectangle
- import com.ljyh.mei.constants.DefaultInterfaceLetterSpacing
-@@ -41,7 +43,9 @@
- /** Raw custom or dynamic accent; null selects the current mode's default accent. */
- val LocalAccentSeedColor = staticCompositionLocalOf<Color?> { null }
- private val LocalDynamicAccent = staticCompositionLocalOf { false }
--val LocalInterfaceLetterSpacing = compositionLocalOf { DefaultInterfaceLetterSpacing.sp }
-+
-+/** Unspecified keeps each text style's iOS tracking; a value overrides every style globally. */
-+val LocalInterfaceLetterSpacing = compositionLocalOf { TextUnit.Unspecified }
- 
- private val AppShapes = GlasmioShapes(
-     extraSmall = ContinuousRoundedRectangle(2.dp),
-@@ -65,10 +69,16 @@
-     dynamicAccent: Boolean = LocalDynamicAccent.current,
-     content: @Composable () -> Unit,
- ) {
--    val savedLetterSpacing by rememberPreference(InterfaceLetterSpacingKey, LocalInterfaceLetterSpacing.current.value)
--    val letterSpacing = (savedLetterSpacing.takeIf { it.isFinite() }
--        ?: DefaultInterfaceLetterSpacing).coerceIn(0f, MaxInterfaceLetterSpacing).sp
--    val typography = remember(letterSpacing) { appTypography(letterSpacing) }
-+    val inheritedLetterSpacing = LocalInterfaceLetterSpacing.current
-+    val savedLetterSpacing by rememberPreference(
-+        InterfaceLetterSpacingKey,
-+        if (inheritedLetterSpacing.isSpecified) inheritedLetterSpacing.value else DefaultInterfaceLetterSpacing,
-+    )
-+    val letterSpacingValue = (savedLetterSpacing.takeIf { it.isFinite() }
-+        ?: DefaultInterfaceLetterSpacing).coerceIn(0f, MaxInterfaceLetterSpacing)
-+    // Zero follows Apple's per-style tracking table; anything else is a deliberate global override.
-+    val letterSpacing = if (letterSpacingValue == 0f) TextUnit.Unspecified else letterSpacingValue.sp
-+    val typography = remember { appTypography() }
-     // A source change must not expose an uncorrected frame of the previous cover color.
-     val animatedSeed by key(dynamicAccent) {
-         animateColorAsState(seedColor, tween(600), label = "iOS accent")
---- a/app/src/main/java/com/ljyh/mei/constants/PreferenceKeys.kt
-+++ b/app/src/main/java/com/ljyh/mei/constants/PreferenceKeys.kt
-@@ -52,9 +52,12 @@
- val DynamicThemeKey = booleanPreferencesKey("dynamicTheme")
- const val DefaultAccentColorArgb = 0xFFFF3B30L
- val AccentColorKey = longPreferencesKey("accentColor")
--const val DefaultInterfaceLetterSpacing = 0.4f
-+/** 0 keeps each iOS text style's own Apple tracking; any other value overrides all styles. */
-+const val DefaultInterfaceLetterSpacing = 0f
- const val MaxInterfaceLetterSpacing = 1.4f
--val InterfaceLetterSpacingKey = floatPreferencesKey("interfaceLetterSpacing")
-+// v2: the setting used to be a flat override whose default was 0.4. A stored 0.4 would keep
-+// every style looser than iOS, so the key is bumped to drop those stale values once.
-+val InterfaceLetterSpacingKey = floatPreferencesKey("interfaceLetterSpacingV2")
- val PlayerActionKey = stringPreferencesKey("playerBottomAction")
- 
- val NormalLyricTextSizeKey = stringPreferencesKey("lyricTextSize")
---- a/app/src/main/java/com/ljyh/mei/ui/screen/setting/AppearanceSettings.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/screen/setting/AppearanceSettings.kt
-@@ -411,7 +411,9 @@
-     var draftSpacing by remember { mutableStateOf<Float?>(null) }
-     val displayedSpacing = draftSpacing ?: spacing
-     val title = stringResource(R.string.appearance_letter_spacing)
--    val valueLabel = stringResource(R.string.appearance_letter_spacing_value, displayedSpacing)
-+    // A zero spacing is not "no tracking": every style keeps the tracking Apple's design uses.
-+    val valueLabel = if (displayedSpacing == 0f) stringResource(R.string.appearance_letter_spacing_ios)
-+        else stringResource(R.string.appearance_letter_spacing_value, displayedSpacing)
- 
-     SettingsCard(Modifier.fillMaxWidth()) {
-         Column(Modifier.fillMaxWidth().padding(14.dp)) {
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -230,6 +230,7 @@
+@@ -235,6 +235,7 @@
      <string name="appearance_theme">Theme</string>
      <string name="appearance_letter_spacing">Interface letter spacing</string>
      <string name="appearance_letter_spacing_value">%1$.1f sp</string>
@@ -307,9 +586,19 @@
      <string name="appearance_bottom_floating_extra_spacing">Raise bottom floating controls</string>
      <string name="appearance_bottom_floating_extra_spacing_value">%1$d dp</string>
      <string name="appearance_bottom_floating_extra_spacing_description">Move bottom navigation, search, and the mini player farther from the screen edge.</string>
+--- a/app/src/main/res/values-ja/strings.xml
++++ b/app/src/main/res/values-ja/strings.xml
+@@ -235,6 +235,7 @@
+   <string name="appearance_theme">テーマ</string>
+   <string name="appearance_letter_spacing">インターフェースの文字間隔</string>
+   <string name="appearance_letter_spacing_value">%1$.1f sp</string>
++  <string name="appearance_letter_spacing_ios">iOS 標準</string>
+   <string name="appearance_bottom_floating_extra_spacing">下部のフローティングコントロールを上げる</string>
+   <string name="appearance_bottom_floating_extra_spacing_value">%1$d dp</string>
+   <string name="appearance_bottom_floating_extra_spacing_description">下部ナビゲーション、検索、ミニプレーヤーを画面の端から離します。</string>
 --- a/app/src/main/res/values-zh/strings.xml
 +++ b/app/src/main/res/values-zh/strings.xml
-@@ -230,6 +230,7 @@
+@@ -235,6 +235,7 @@
      <string name="appearance_theme">主题</string>
      <string name="appearance_letter_spacing">界面字间距</string>
      <string name="appearance_letter_spacing_value">%1$.1f sp</string>
@@ -319,7 +608,7 @@
      <string name="appearance_bottom_floating_extra_spacing_description">将底部导航、搜索栏和迷你播放器向上移动。</string>
 --- a/app/src/main/res/values-zh-rTW/strings.xml
 +++ b/app/src/main/res/values-zh-rTW/strings.xml
-@@ -230,6 +230,7 @@
+@@ -235,6 +235,7 @@
      <string name="appearance_theme">主題</string>
      <string name="appearance_letter_spacing">介面字間距</string>
      <string name="appearance_letter_spacing_value">%1$.1f sp</string>
@@ -327,282 +616,3 @@
      <string name="appearance_bottom_floating_extra_spacing">底部懸浮內容額外抬高</string>
      <string name="appearance_bottom_floating_extra_spacing_value">%1$d dp</string>
      <string name="appearance_bottom_floating_extra_spacing_description">將底部導覽、搜尋列和迷你播放器向上移動。</string>
---- a/app/src/main/res/values-ja/strings.xml
-+++ b/app/src/main/res/values-ja/strings.xml
-@@ -230,6 +230,7 @@
-   <string name="appearance_theme">テーマ</string>
-   <string name="appearance_letter_spacing">インターフェースの文字間隔</string>
-   <string name="appearance_letter_spacing_value">%1$.1f sp</string>
-+  <string name="appearance_letter_spacing_ios">iOS 標準</string>
-   <string name="appearance_bottom_floating_extra_spacing">下部のフローティングコントロールを上げる</string>
-   <string name="appearance_bottom_floating_extra_spacing_value">%1$d dp</string>
-   <string name="appearance_bottom_floating_extra_spacing_description">下部ナビゲーション、検索、ミニプレーヤーを画面の端から離します。</string>
---- a/THIRD_PARTY_NOTICES
-+++ b/THIRD_PARTY_NOTICES
-@@ -181,3 +181,9 @@
- glyphs used by MeloX. It must not be extracted or redistributed separately,
- and public distribution of builds requires a fresh review of Apple's font
- license terms. Apple retains all rights in SF Pro.
-+
-+PingFang SC (personal builds only)
-+----------------------------------
-+`res/font/pingfang_sc_*.ttf` are extracted from Apple's PingFang.ttc so Chinese text renders
-+with the same family iOS uses. PingFang is Apple proprietary: these files are for private,
-+personal builds only and must be removed or replaced before any public distribution.
---- a/app/build.gradle.kts
-+++ b/app/build.gradle.kts
-@@ -104,8 +104,8 @@
-             .get()
-         minSdk = 31
-         targetSdk = 37
--        versionCode = 16
--        versionName = "1.55.1"
-+        versionCode = 17
-+        versionName = "1.56"
-         buildConfigField("long", "BUILD_NUMBER", "${buildNumber}L")
-         buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
-         buildConfigField("boolean", "BUILD_SOURCE_DIRTY", buildSourceDirty.toString())
---- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/LyricScreen.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/LyricScreen.kt
-@@ -96,6 +96,7 @@
- import com.ljyh.mei.ui.component.utils.LifecycleStartedEffect
- import com.ljyh.mei.ui.model.LyricData
- import com.ljyh.mei.ui.model.LyricSource
-+import com.ljyh.mei.ui.theme.withIosOpticalSize
- import com.ljyh.mei.utils.lyric.lyricStorageKey
- import com.ljyh.mei.utils.rememberEnumPreference
- import com.ljyh.mei.utils.rememberPreference
-@@ -170,12 +171,12 @@
-         fontSize = normalLyricTextSize.text.coerceIn(16, 48).sp,
-         fontWeight = if (normalLyricTextBold) FontWeight.Bold else FontWeight.Normal,
-         textMotion = TextMotion.Animated,
--    )
-+    ).withIosOpticalSize()
-     val translationTextStyle = LocalTextStyle.current.copy(
-         fontSize = translationLyricTextSize.text.coerceIn(16, 36).sp,
-         fontWeight = if (translationLyricTextBold) FontWeight.Bold else FontWeight.Normal,
-         textMotion = TextMotion.Animated,
--    )
-+    ).withIosOpticalSize()
-     val textMeasurer = rememberTextMeasurer()
-     val density = LocalDensity.current
-     val mainLyricAnchor = mainLyricAnchorFraction ?: if (centerMainLyric) 0.5f else null
---- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/PlayerLyricsView.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/PlayerLyricsView.kt
-@@ -21,6 +21,7 @@
- 
- package com.ljyh.mei.ui.component.player.component
- 
-+import com.ljyh.mei.ui.theme.withIosOpticalSize
- import androidx.compose.animation.AnimatedVisibility
- import androidx.compose.animation.Crossfade
- import androidx.compose.animation.ExperimentalSharedTransitionApi
-@@ -111,12 +112,12 @@
-         fontSize = 34.sp,
-         fontWeight = FontWeight.Bold,
-         textMotion = TextMotion.Animated,
--    ),
-+    ).withIosOpticalSize(),
-     accompanimentLineTextStyle: TextStyle = LocalTextStyle.current.copy(
-         fontSize = 20.sp,
-         fontWeight = FontWeight.Bold,
-         textMotion = TextMotion.Animated,
--    ),
-+    ).withIosOpticalSize(),
-     textColor: Color = Color.White,
-     breathingDotsDefaults: KaraokeBreathingDotsDefaults = KaraokeBreathingDotsDefaults(),
-     phoneticTextStyle: TextStyle = normalLineTextStyle.copy(
---- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/LiquidLyricsViews.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/LiquidLyricsViews.kt
-@@ -1,5 +1,6 @@
- package com.ljyh.mei.ui.component.player.component
- 
-+import com.ljyh.mei.ui.theme.SfProDisplay
- import androidx.compose.animation.core.animateFloatAsState
- import androidx.compose.foundation.Canvas
- import androidx.compose.foundation.background
-@@ -164,7 +165,7 @@
-                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold, fontSize = mainLyricSize),
-                     )
-                 } else {
--                    Text(line.content(), fontWeight = FontWeight.Bold, fontSize = mainLyricSize, lineHeight = 31.sp)
-+                    Text(line.content(), fontWeight = FontWeight.Bold, fontSize = mainLyricSize, lineHeight = 31.sp, fontFamily = SfProDisplay)
-                 }
-                 if (showRomanization) line.phonetic()?.takeIf(String::isNotBlank)?.let {
-                     Text(it, color = Color.White.copy(alpha = 0.72f), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp)
-@@ -208,7 +209,7 @@
-                 ),
-                 verticalArrangement = Arrangement.spacedBy(10.dp),
-             ) {
--                Text(line.content(), color = Color(0xFF8BFFB0), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black)
-+                Text(line.content(), color = Color(0xFF8BFFB0), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black, fontFamily = SfProDisplay)
-                 if (showRomanization) line.phonetic()?.let { Text(it.uppercase(), color = Color(0xFFFFB1D6), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp) }
-                 if (showTranslation) line.translation()?.let { Text(it, color = Color.White.copy(.7f), fontSize = 15.sp) }
-             }
-@@ -253,7 +254,7 @@
-                 shape = ContinuousRoundedRectangle(30.dp),
-             ) {
-                 Column(Modifier.padding(horizontal = 22.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
--                    Text(it.content(), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black)
-+                    Text(it.content(), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black, fontFamily = SfProDisplay)
-                     if (showRomanization) it.phonetic()?.let { text -> Text(text, color = Color(0xFFFFD4E2), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp) }
-                     if (showTranslation) it.translation()?.let { text -> Text(text, color = Color.White.copy(.72f), fontSize = 15.sp) }
-                 }
-@@ -310,7 +311,7 @@
-                 horizontalAlignment = Alignment.CenterHorizontally,
-                 verticalArrangement = Arrangement.spacedBy(8.dp),
-             ) {
--                Text(it.content(), textAlign = TextAlign.Center, fontSize = mainLyricSize, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
-+                Text(it.content(), textAlign = TextAlign.Center, fontSize = mainLyricSize, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = Color.White, fontFamily = SfProDisplay)
-                 if (showRomanization) it.phonetic()?.let { text -> Text(text, color = Color(0xFF87E8FF), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp, textAlign = TextAlign.Center) }
-                 if (showTranslation) it.translation()?.let { text -> Text(text, color = Color.White.copy(.68f), fontSize = 15.sp, textAlign = TextAlign.Center) }
-             }
---- a/app/src/main/java/com/ljyh/mei/ui/screen/account/ListeningStatsScreen.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/screen/account/ListeningStatsScreen.kt
-@@ -1,5 +1,6 @@
- package com.ljyh.mei.ui.screen.account
- 
-+import com.ljyh.mei.ui.theme.SfProDisplay
- import io.github.neoruaa.glasmio.core.swipeBackExcluded
- import androidx.compose.foundation.Canvas
- import androidx.compose.foundation.clickable
-@@ -240,7 +241,7 @@
-             Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                 Text(stringResource(R.string.listening_stats_duration), color = colors.secondaryContent,
-                     style = MaterialTheme.typography.bodyMedium)
--                Text(listeningDuration(report.totalMinutes), fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold)
-+                Text(listeningDuration(report.totalMinutes), fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Bold, fontFamily = SfProDisplay)
-                 Text(stringResource(R.string.listening_stats_days, report.listenedDays), color = colors.secondaryContent,
-                     style = MaterialTheme.typography.bodyMedium)
-             }
---- a/app/src/main/java/com/ljyh/mei/ui/screen/artist/ArtistScreen.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/screen/artist/ArtistScreen.kt
-@@ -1,5 +1,6 @@
- package com.ljyh.mei.ui.screen.artist
- 
-+import com.ljyh.mei.ui.theme.withIosOpticalSize
- import com.ljyh.mei.ui.component.item.trackPressViewport
- import com.ljyh.mei.ui.component.home.homeArtworkBorder
- import com.ljyh.mei.ui.component.item.FixedCardCaption
-@@ -923,7 +924,7 @@
-         ) {
-             Text(
-                 title,
--                style = if (landscape) MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp, lineHeight = 24.sp)
-+                style = if (landscape) MaterialTheme.typography.titleMedium.copy(fontSize = 20.sp, lineHeight = 24.sp).withIosOpticalSize()
-                     else MaterialTheme.typography.titleMedium,
-                 fontWeight = FontWeight.Bold,
-             )
---- a/app/src/main/java/com/ljyh/mei/ui/screen/playlist/component/PlaylistHeader.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/screen/playlist/component/PlaylistHeader.kt
-@@ -1,5 +1,6 @@
- package com.ljyh.mei.ui.screen.playlist.component
- 
-+import com.ljyh.mei.ui.theme.withIosOpticalSize
- import com.ljyh.mei.ui.component.home.homeArtworkBorder
- import androidx.compose.foundation.background
- import androidx.compose.foundation.clickable
-@@ -111,7 +112,7 @@
-     val canScrollActions = horizontal || allowActionScroll
-     val preferredPlayWidth = if (horizontal) 180.dp else 148.dp
-     val playLabel = stringResource(R.string.pip_play)
--    val playTextStyle = if (horizontal) IosTypography.headline.copy(fontSize = 20.sp, lineHeight = 24.sp)
-+    val playTextStyle = if (horizontal) IosTypography.headline.copy(fontSize = 20.sp, lineHeight = 24.sp).withIosOpticalSize()
-         else IosTypography.headline
-     val playIconSize = if (horizontal) 18.dp else 16.dp
-     val playIconSpacing = 6.dp
---- a/app/src/main/java/com/ljyh/mei/ui/screen/source/SourceBrowseScreen.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/screen/source/SourceBrowseScreen.kt
-@@ -1,5 +1,6 @@
- package com.ljyh.mei.ui.screen.source
- 
-+import com.ljyh.mei.ui.theme.SfProDisplay
- import com.ljyh.mei.ui.component.item.trackPressViewport
- import com.ljyh.mei.ui.component.home.homeArtworkBorder
- import android.graphics.RenderEffect as AndroidRenderEffect
-@@ -417,6 +418,7 @@
-             color = MaterialTheme.colorScheme.onBackground,
-             fontWeight = FontWeight.Bold,
-             fontSize = 20.sp,
-+            fontFamily = SfProDisplay,
-             maxLines = 1,
-             overflow = TextOverflow.Ellipsis,
-         )
---- a/README.md
-+++ b/README.md
-@@ -75,9 +75,10 @@
- - [MeloX](https://github.com/youshen2/MeloX) 的相关参考代码遵循其项目的 GPLv3 条款；
- - [Glasmio](https://github.com/NEORUAA/Glasmio) 遵循 Apache License 2.0，其保留的第三方代码来源与署名见 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)；
- - [amll-ttml-db](https://github.com/Steve-xmh/amll-ttml-db) 与 [accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) 遵循各自仓库公布的许可证和署名要求；
--- BeatNet 模型、音频指纹运行时、ONNX Runtime、PV Tool 衍生内容及其它随项目分发的组件，遵循其各自的许可证、版权声明和再分发限制。
-+- BeatNet 模型、音频指纹运行时、ONNX Runtime、PV Tool 衍生内容及其它随项目分发的组件，遵循其各自的许可证、版权声明和再分发限制；
-+- 字体：`res/font/sf_pro.ttf`（SF Pro）与 `res/font/pingfang_sc_*.ttf`（PingFang SC）为 Apple 的专有字体，版权归 Apple 所有，**不随本项目的 GPLv3 授权**，仅限本地个人构建使用；公开发布前必须删除或替换为可再分发的字体。
- 
--完整的来源、版权归属、许可证链接和特殊再分发要求请阅读 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。其中 `res/font/sf_pro.ttf` 仅作为个人项目资源使用；请勿从构建产物中单独提取或再分发，公开发布构建版本前请重新核对 Apple 的字体许可条款。
-+完整的来源、版权归属、许可证链接和特殊再分发要求请阅读 [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES)。其中 `res/font/sf_pro.ttf` 与 `res/font/pingfang_sc_*.ttf` 仅作为个人项目资源使用；请勿从构建产物中单独提取或再分发，公开发布构建版本前请重新核对 Apple 的字体许可条款。
- 
- ## 软件界面预览
- 
-@@ -148,6 +149,12 @@
- 
- 本项目仅用于学习、研究和个人使用。使用本项目访问网易云音乐服务时，请遵守当地法律法规、音乐服务条款及相关版权要求。项目维护者不对第三方服务的可用性、账号状态或音乐内容承担责任。
- 
-+**关于字体：** 为还原 iOS 排版，本项目在 `app/src/main/res/font/` 中内置了 Apple 的 **SF Pro**（来自 Apple 官方 SF Pro 下载包）和 **PingFang SC**（由 `PingFang.ttc` 拆分）。这两套字体均为 Apple 的专有字体，版权归 Apple 所有，**不随本项目源码的 GPLv3 许可一同授权**，仅限在本地个人构建中使用。请勿将包含上述字体的源码包或安装包公开发布、再分发或用于商业用途；如需公开发布构建版本，请先删除这些字体文件，替换为你拥有合法授权的字体（例如 SIL OFL 授权的 Noto Sans SC / 思源黑体）。
-+
-+本项目与 Apple 不存在任何隶属、授权或赞助关系。Apple、Apple Music、iOS、SF Pro、PingFang 等名称与商标归 Apple Inc. 所有。本项目不提供任何音乐资源，音乐内容及相关版权归各自权利人所有。
-+
-+使用本项目所构建软件产生的一切后果（包括但不限于账号异常、数据丢失、设备故障或法律风险）由使用者自行承担，项目维护者不承担任何责任。
-+
- 如果你发现侵权内容、许可证遗漏或不准确的第三方声明，欢迎通过 [Issues](https://github.com/NEORUAA/MeiloX/issues) 联系维护者。
- 
- <div align="center">
---- a/README_en-US.md
-+++ b/README_en-US.md
-@@ -77,7 +77,7 @@
- - [amll-ttml-db](https://github.com/Steve-xmh/amll-ttml-db) and [accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) follow the licenses and attribution requirements published in their respective repositories;
- - The BeatNet model, audio fingerprint runtime, ONNX Runtime, PV Tool-derived content, and other distributed components are subject to their respective licenses, copyright notices, and redistribution restrictions.
- 
--See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for complete source, copyright, license, and redistribution details. The `res/font/sf_pro.ttf` font is used solely as a personal project resource. Do not extract or redistribute it separately from build artifacts, and review Apple's font license terms before publicly releasing a build.
-+See [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) for complete source, copyright, license, and redistribution details. The `res/font/sf_pro.ttf` (SF Pro) and `res/font/pingfang_sc_*.ttf` (PingFang SC) fonts are Apple proprietary and used solely as personal project resources; they are not covered by this project's GPLv3 license. Do not extract or redistribute them separately from build artifacts, and replace them with licensed-able fonts before publicly releasing a build.
- 
- ## Screenshots
- 
-@@ -147,6 +147,12 @@
- 
- This project is intended for learning, research, and personal use only. When using it to access NetEase Cloud Music, comply with local laws, the music service's terms, and applicable copyright requirements. The maintainers are not responsible for third-party service availability, account status, or music content.
- 
-+**About the fonts:** to match iOS typography, this project bundles Apple's **SF Pro** (from Apple's official SF Pro download) and **PingFang SC** (split out of `PingFang.ttc`) under `app/src/main/res/font/`. Both are proprietary Apple fonts; all rights belong to Apple and they are **not** covered by this project's GPLv3 license. They are included for local, personal builds only. Do not publish, redistribute, or commercially use source archives or APKs that contain them; before any public release, delete these font files and substitute fonts you are licensed to redistribute (for example Noto Sans SC / Source Han Sans under the SIL OFL).
-+
-+This project is not affiliated with, authorized by, or sponsored by Apple. Apple, Apple Music, iOS, SF Pro, and PingFang are trademarks of Apple Inc. No music content is distributed with this project; all rights remain with their respective owners.
-+
-+Any consequence of using software built from this project (including but not limited to account issues, data loss, device malfunction, or legal risk) is borne solely by the user; the maintainers accept no liability.
-+
- If you find infringing content, missing license information, or inaccurate third-party notices, please contact the maintainers through [Issues](https://github.com/NEORUAA/MeiloX/issues).
- 
- <div align="center">
---- a/README_ja-JP.md
-+++ b/README_ja-JP.md
-@@ -77,7 +77,7 @@
- - [amll-ttml-db](https://github.com/Steve-xmh/amll-ttml-db) と [accompanist-lyrics-ui](https://github.com/6xingyv/accompanist-lyrics-ui) は、それぞれのリポジトリで公表されているライセンスと帰属要件に従います
- - BeatNet モデル、音声フィンガープリントランタイム、ONNX Runtime、PV Tool の派生コンテンツ、その他プロジェクトと共に配布されるコンポーネントは、それぞれのライセンス、著作権表示、再配布制限に従います
- 
--完全な出典、著作権の帰属、ライセンスへのリンク、特別な再配布要件については [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) をお読みください。なお `res/font/sf_pro.ttf` は個人プロジェクトのリソースとしてのみ使用しています。ビルド成果物から単独で抽出したり、再配布したりしないでください。ビルド版を公開する前に、Apple のフォントライセンス条項を再確認してください。
-+完全な出典、著作権の帰属、ライセンスへのリンク、特別な再配布要件については [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES) をお読みください。なお `res/font/sf_pro.ttf`（SF Pro）と `res/font/pingfang_sc_*.ttf`（PingFang SC）は Apple の専有フォントであり、本プロジェクトの GPLv3 ライセンスの対象外です。個人プロジェクトのリソースとしてのみ使用しています。ビルド成果物から単独で抽出したり、再配布したりしないでください。公開ビルドの前に、再配布可能なフォントへ置き換えてください。
- 
- ## 画面プレビュー
- 
-@@ -145,8 +145,13 @@
- 
- ## 免責事項
- 
-+本プロジェクトは、学習と研究および個人的利用を目的としています。本プロジェクトを使用して NetEase Cloud Music のサービスにアクセスする際は、現地の法令と当該音楽サービスの利用規約、関連する著作権要件を遵守してください。プロジェクトの管理者は、サードパーティーサービスの利用、アカウントの状態、音楽コンテンツについて一切の責任を負いません。
- 
--本プロジェクトは、学習と研究および個人的利用を目的としています。本プロジェクトを使用して、NetEase Cloud Music のサービスにアクセスする際は、現地の法令と当該音楽サービスの利用規約、関連する著作権要件を遵守してください。プロジェクトの管理者は、サードパーティーサービスの利用とアカウントの状態および音楽コンテンツの利用に関しての一切の責任を負いません。
-+**フォントについて：** iOS の組版を再現するため、本プロジェクトは `app/src/main/res/font/` に Apple の **SF Pro**（Apple 公式の SF Pro 配布パッケージより）と **PingFang SC**（`PingFang.ttc` から抽出）を同梱しています。いずれも Apple の専有フォントであり、著作権は Apple に帰属します。本プロジェクトの GPLv3 ライセンスの対象では**ありません**。ローカルでの個人的なビルドにのみ使用してください。これらのフォントを含むソースアーカイブや APK を公開・再配布・商業利用しないでください。公開ビルドを行う場合は、これらのフォントファイルを削除し、再配布が許諾されたフォント（SIL OFL の Noto Sans SC / 源ノ角ゴシックなど）に置き換えてください。
-+
-+本プロジェクトは Apple と提携・承認・スポンサー関係にありません。Apple、Apple Music、iOS、SF Pro、PingFang は Apple Inc. の商標です。本プロジェクトは音楽コンテンツを提供せず、その権利は各権利者に帰属します。
-+
-+本プロジェクトからビルドしたソフトウェアの使用によって生じたいかなる結果（アカウントの問題、データ損失、端末の故障、法的リスクを含みますがこれらに限りません）も利用者の責任であり、管理者は一切の責任を負いません。
- 
- 権利侵害のコンテンツ、ライセンスの記載漏れ、不正確な第三者に関する記述を発見した場合は [Issues](https://github.com/NEORUAA/MeiloX/issues) からメンテナにご連絡ください。
- 

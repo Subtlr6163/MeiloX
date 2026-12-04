@@ -8,20 +8,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
-import io.github.neoruaa.glasmio.core.glasmioSafeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -41,7 +36,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -68,8 +63,10 @@ import io.github.neoruaa.glasmio.glass.GlassSurface
 import io.github.neoruaa.glasmio.glass.GlassSurfaceStyle
 import io.github.neoruaa.glasmio.glass.rememberSharedGlassBackdrop
 import io.github.neoruaa.glasmio.glass.trackBackdropPosition
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
 import io.github.neoruaa.glasmio.scaffold.glasmioAdaptiveContent
+import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.LocalGlassDimensions
@@ -82,9 +79,9 @@ import com.ljyh.mei.ui.screen.comment.component.CommentItem
 import com.ljyh.mei.ui.screen.comment.component.CommentSortAction
 
 @Composable
-fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel()) {
+internal fun CommentScreen(target: CommentTarget, viewModel: CommentViewModel = hiltViewModel()) {
     val navController = LocalNavController.current
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val density = LocalDensity.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -98,7 +95,7 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
     val expandedCommentId by viewModel.expandedCommentId.collectAsState()
     val floorComments by viewModel.floorComments.collectAsState()
     val pagingItems = viewModel.pagingData.collectAsLazyPagingItems()
-    val listState = key(songId, sortType) { rememberLazyListState() }
+    val listState = key(target, sortType) { rememberLazyListState() }
     val focusRequester = remember { FocusRequester() }
     val snackbar = remember { SnackbarHostState() }
     val backdrop = rememberLayerBackdrop()
@@ -116,16 +113,16 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
             else (listState.firstVisibleItemScrollOffset / blurDistancePx).coerceIn(0f, 1f)
         }
     }
-    LaunchedEffect(songId) { viewModel.openContext(songId) }
-    LaunchedEffect(viewModel) {
+    LaunchedEffect(target) { viewModel.openContext(target) }
+    LaunchedEffect(viewModel, resources) {
         viewModel.events.collect { event ->
             when (event) {
                 CommentEvent.Published -> {
                     focusManager.clearFocus()
                     keyboard?.hide()
-                    snackbar.showSnackbar(context.getString(R.string.comment_published))
+                    snackbar.showSnackbar(resources.getString(R.string.comment_published))
                 }
-                is CommentEvent.LikeFailed -> snackbar.showSnackbar(context.getString(R.string.comment_action_failed, event.message))
+                is CommentEvent.LikeFailed -> snackbar.showSnackbar(resources.getString(R.string.comment_action_failed, event.message))
             }
         }
     }
@@ -138,13 +135,21 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
     val keyboardBottom = with(density) { WindowInsets.ime.getBottom(this).toDp() }
     val bottomPadding = maxOf(insets.calculateBottomPadding(), keyboardBottom)
-    val signIn = { Screen.NeteaseLogin.navigate(navController) { providerId?.let { addQuery("providerId", it) } } }
+    val signIn: () -> Unit = {
+        val source = providerId
+        if (source == com.ljyh.mei.source.api.ProviderIds.NETEASE) {
+            Screen.NeteaseLogin.navigate(navController) { addQuery("providerId", android.net.Uri.encode(source)) }
+        } else if (source != null) {
+            Screen.SourceAccount.navigate(navController) { addPath(android.net.Uri.encode(source)) }
+        }
+    }
 
     val sortAction = CommentSortAction(sortType, viewModel::setSortType)
     Box(Modifier.fillMaxSize()) {
         MeiloXPinnedPage(
             title = if (total > 0) stringResource(R.string.comment_title_count, total) else stringResource(R.string.comment_title),
-            bottomPadding = bottomPadding,
+            bottomPadding = bottomPadding + composerHeight + 16.dp,
+            scrollBarState = listState,
             topBarBlurProgress = if (pagingItems.itemCount > 0) topBarBlurProgress else 0f,
             onNavigateBack = { navController.popBackStack() },
             actions = { listOf(sortAction) },
@@ -155,7 +160,7 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
                 modifier = Modifier.fillMaxSize().layerBackdrop(backdrop).trackBackdropPosition(backdrop),
                 contentPadding = PaddingValues(
                     top = paddingValues.calculateTopPadding() + 8.dp,
-                    bottom = paddingValues.calculateBottomPadding() + composerHeight + 16.dp,
+                    bottom = paddingValues.calculateBottomPadding(),
                 ),
             ) {
                 items(count = pagingItems.itemCount, key = { index -> pagingItems.peek(index)?.commentId ?: index }) { index ->
@@ -178,7 +183,7 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
                 if (pagingItems.loadState.refresh is LoadState.Loading || pagingItems.loadState.append is LoadState.Loading) {
                     item {
                         Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                            MeiloXProgressIndicator(size = 24.dp)
                         }
                     }
                 }
@@ -205,9 +210,8 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
             }
         }
         Column(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().glasmioAdaptiveContent()
-                .windowInsetsPadding(WindowInsets.glasmioSafeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(horizontal = 20.dp)
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .padding(glasmioHorizontalContentPadding(PaddingValues(horizontal = 20.dp)))
                 .padding(bottom = bottomPadding + 8.dp)
                 .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -294,7 +298,7 @@ fun CommentScreen(songId: String, viewModel: CommentViewModel = hiltViewModel())
                         style = GlassSurfaceStyle.Navigation,
                         backdrop = composerBackdrop,
                     ) {
-                        if (composer.isSending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        if (composer.isSending) MeiloXProgressIndicator(size = 18.dp)
                         else Text(stringResource(R.string.send))
                     }
                 }

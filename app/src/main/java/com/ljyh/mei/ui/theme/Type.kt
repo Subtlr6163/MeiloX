@@ -33,11 +33,15 @@ private const val OpticalSizeBreakpoint = 20
 
 /** SF Pro's real 'wght' stops; Compose's Medium and SemiBold resolve onto 510 and 590. */
 private val sfProWeightAxes = listOf(
+    FontWeight(100) to 100,
+    FontWeight(200) to 200,
     FontWeight(300) to 300,
     FontWeight(400) to 400,
     FontWeight(510) to 510,
     FontWeight(590) to 590,
     FontWeight(700) to 700,
+    FontWeight(800) to 800,
+    FontWeight(900) to 900,
 )
 
 private class SfProFont(

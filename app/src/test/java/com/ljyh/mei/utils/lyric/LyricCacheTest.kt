@@ -2,18 +2,41 @@ package com.ljyh.mei.utils.lyric
 
 import com.google.gson.Gson
 import com.ljyh.mei.data.model.Lyric
+import com.ljyh.mei.data.model.isNeteasePlaceholder
+import com.ljyh.mei.utils.DownloadLyrics
 import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.model.toSourceTrack
 import com.ljyh.mei.data.model.qq.u.emptyData
 import com.ljyh.mei.data.model.room.CachedLyric
+import com.ljyh.mei.data.network.Resource
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.ui.model.LyricSource
 import com.ljyh.mei.ui.model.LyricSourceData
 import com.ljyh.mei.ui.model.LyricVariant
+import com.ljyh.mei.source.api.AccountRevisionCapability
+import com.ljyh.mei.source.api.MusicProvider
+import com.ljyh.mei.source.api.ProviderIds
+import com.ljyh.mei.source.api.SourceCapability
+import com.ljyh.mei.source.api.SourceHostEffectHandler
+import com.ljyh.mei.source.core.BoundSourceFeatures
+import com.ljyh.mei.source.core.ProviderRegistry
+import com.ljyh.mei.source.core.SourceFeatureExecutor
+import com.ljyh.mei.source.core.SourceRouter
+import com.ljyh.mei.source.lyrics.fetchAmlLyric
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import com.ljyh.mei.source.api.SourceLyrics
 import com.ljyh.mei.source.api.TrackRef
 import com.mocharealm.accompanist.lyrics.core.model.karaoke.KaraokeLine
 import com.mocharealm.accompanist.lyrics.core.model.synced.SyncedLine
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -21,6 +44,115 @@ class LyricCacheTest {
     private val qrc = "[15800,1200]First(15800,600) line(16400,600)"
     private val lrc = "[00:15.80]First line"
     private val translation = "[00:15.80]Translated line"
+
+    @Test
+    fun timedLyricsMirrorFailureFallsBackToTheUpstreamTrack() = runBlocking {
+        val ttml = """<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:01.000" end="00:02.000"><span begin="00:01.000" end="00:02.000">Verse</span></p></div></body></tt>"""
+        val emptyTtml = """<tt xmlns="http://www.w3.org/ns/ttml"><body/></tt>"""
+        val invalidTimingTtml = """<tt xmlns="http://www.w3.org/ns/ttml"><body><p begin="invalid" end="invalid">Verse</p></body></tt>"""
+        for ((mirrorCode, mirrorBody) in listOf(500 to "", 200 to emptyTtml, 200 to invalidTimingTtml)) {
+            val requests = mutableListOf<String>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                requests += request.url.toString()
+                val mirror = request.url.host == "amlldb.bikonoo.com"
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(if (mirror) mirrorCode else 200)
+                    .message("Test response")
+                    .body((if (mirror) mirrorBody else ttml).toResponseBody())
+                    .build()
+            }.build()
+
+            assertEquals("Mirror response $mirrorCode: $mirrorBody", Resource.Success(ttml), fetchAmlLyric("42", client))
+            assertEquals(
+                listOf(
+                    "https://amlldb.bikonoo.com/ncm-lyrics/42.ttml",
+                    "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/ncm-lyrics/42.ttml",
+                ),
+                requests,
+            )
+        }
+    }
+
+    @Test
+    fun sourceWordTimingAndRomanizationSurviveSelectionAndCache() {
+        val actions = listOf(LyricSourceData.Provider(SourceLyrics(lrc, translation, qrc, "[00:15.80]pronunciation")))
+        val variants = buildLyricVariants(actions)
+        assertEquals(listOf(LyricVariant.ProviderQrc, LyricVariant.ProviderLrc), variants.map(::lyricVariantOf))
+        assertEquals(LyricVariant.ProviderQrc, lyricVariantOf(mergeLyrics(actions)))
+        for (variant in variants) {
+            val stored = requireNotNull(buildLyricCacheUpdate("fixture", variant, buildCacheInfo(actions, variant), null))
+            val restored = requireNotNull(stored.toLyricData())
+            assertEquals(lyricVariantOf(variant), lyricVariantOf(restored))
+            val line = restored.lyricLine.lines.single()
+            assertEquals("pronunciation", (line as KaraokeLine).phonetic)
+        }
+    }
+
+    @Test
+    fun privatePlaybackAndDownloadsStayWithTheirNeteaseSession() = runTest {
+        val netease = TrackRef(ProviderIds.NETEASE, "42")
+        assertTrue(LyricRequest.Playback.allowsPrivate(netease))
+        assertTrue(LyricRequest.Download.allowsPrivate(netease))
+        assertFalse(LyricRequest.Preload.allowsPrivate(netease))
+        for (providerId in listOf(ProviderIds.LOCAL, "qqmusic")) {
+            assertFalse(LyricRequest.entries.any { it.allowsPrivate(TrackRef(providerId, "42")) })
+        }
+
+        val provider = object : MusicProvider, AccountRevisionCapability {
+            override val id = ProviderIds.NETEASE
+            override val displayName = "NetEase"
+            override val capabilities = emptySet<SourceCapability>()
+            override val accountRevision = MutableStateFlow<String?>("account-A")
+        }
+        val router = SourceRouter(ProviderRegistry(listOf(provider)))
+        fun bind() = BoundSourceFeatures(router, SourceFeatureExecutor(router), provider,
+            provider.accountRevision.value, "lyrics-test", SourceHostEffectHandler.Unsupported)
+        val sessionA = bind()
+        val public = LyricData(source = LyricSource.NetEaseCloudMusic, lyricLine = LRCParser.parse(lrc, null))
+        val scoped = public.forLyricSession(sessionA).withTimingOffset(320)
+        val scopedSession = requireNotNull(scoped.privateSession)
+        assertSame(sessionA, scopedSession)
+        assertTrue(scopedSession.isCurrentLyricSession())
+        val shared = emptyMap<String, LyricData>().withSharedLyric("42", public)
+        assertSame(public, shared["42"])
+        assertSame(shared, shared.withSharedLyric("42", scoped))
+        val cacheInfo = Triple(lrc, null, "LRC")
+        assertNotNull(buildLyricCacheUpdate("42", public, cacheInfo, null))
+        assertNull(buildLyricCacheUpdate("42", scoped, cacheInfo, null))
+
+        val invalidated = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { sessionA.awaitInvalidation() }.exceptionOrNull()
+        }
+        provider.accountRevision.value = "account-B"
+        assertTrue(invalidated.await() is CancellationException)
+        assertFalse(scopedSession.isCurrentLyricSession())
+        val sessionB = bind()
+        assertTrue(sessionB.isCurrentLyricSession())
+        provider.accountRevision.value = null
+        assertFalse(sessionB.isCurrentLyricSession())
+    }
+
+    @Test
+    fun placeholderIsExcludedFromVariantsCacheAndDownloadTags() {
+        val lyric = Gson().fromJson("""{"uncollected":true,"lrc":{"lyric":"[00:00.00]暂无歌词"}}""", Lyric::class.java)
+        val netease = LyricSourceData.NetEase(lyric)
+        val provider = LyricSourceData.Provider(SourceLyrics(lrc, null))
+        assertTrue(lyric.isNeteasePlaceholder())
+        assertTrue(buildLyricVariants(listOf(netease)).isEmpty())
+        assertNull(DownloadLyrics.forTag(mergeLyrics(listOf(netease))))
+        assertEquals("[00:15.800]First line", DownloadLyrics.forTag(mergeLyrics(listOf(netease, provider))))
+        val old = cache("[ar:Artist]\n[00:00.000]暂无歌词", "LRC", isVerbatim = false)
+            .copy(sourceName = LyricSource.NetEaseCloudMusic.name)
+        assertNull(old.toLyricData())
+
+        val wordTimed = lyric.copy(yrc = Lyric.Yrc("[1000,500](1000,500,0)Word", 1))
+        assertFalse(wordTimed.isNeteasePlaceholder())
+        assertEquals(listOf(LyricVariant.NeteaseYrc), buildLyricVariants(listOf(LyricSourceData.NetEase(wordTimed))).map(::lyricVariantOf))
+        val real = lyric.copy(lrc = Lyric.Lrc("[00:00.00]暂无歌词\n[00:01.00]Second line", 1))
+        assertFalse(real.isNeteasePlaceholder())
+        assertEquals(2, mergeLyrics(listOf(LyricSourceData.NetEase(real))).lyricLine.lines.size)
+    }
 
     @Test
     fun providerLyricsKeepTheirOwnIdentityLabelTranslationAndLegacyLocalKeys() {
@@ -50,10 +182,11 @@ class LyricCacheTest {
             LyricSourceData.AM("""<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:01.000" end="00:02.000"><span begin="00:01.000" end="00:02.000">Apple</span></p></div></body></tt>"""),
             LyricSourceData.Provider(SourceLyrics("[00:01.00]Origin", "[00:01.00]Origin translation")),
         )
+        val available = LyricVariant.entries.toSet() - LyricVariant.ProviderQrc
         val variants = buildLyricVariants(sources)
-        assertEquals(LyricVariant.entries.toSet(), variants.mapNotNull(::lyricVariantOf).toSet())
+        assertEquals(available, variants.mapNotNull(::lyricVariantOf).toSet())
         val candidates = loadedLyricCandidates(metadata, variants)
-        assertEquals(LyricVariant.entries.toSet(), candidates.mapNotNull { it.variant }.toSet())
+        assertEquals(available, candidates.mapNotNull { it.variant }.toSet())
         assertTrue(candidates.all { it.key.contains(metadata.lyricStorageKey()) })
         assertEquals(LyricSource.AM, mergeLyrics(sources).source)
         val own = mergeLyrics(selectLyricSources(sources, LyricSource.Provider))
@@ -225,7 +358,17 @@ class LyricCacheTest {
     @Test
     fun wordAndLineVersionsKeepIndependentTimelinesAndCacheFormats() {
         val netease = LyricSourceData.NetEase(Gson().fromJson(
-            """{"code":200,"yrc":{"lyric":"[1000,1000](1000,1000,0)Word version"},"lrc":{"lyric":"[00:02.00]Line version"},"romalrc":{"lyric":"[00:02.00]line pronunciation"}}""",
+            """
+                {
+                  "code": 200,
+                  "yrc": {"lyric": "[1000,1000](1000,1000,0)Word version"},
+                  "ytlrc": {"lyric": "[00:01.00]Word translation"},
+                  "yromalrc": {"lyric": "[00:01.00]word pronunciation"},
+                  "lrc": {"lyric": "[00:02.00]Line version"},
+                  "tlyric": {"lyric": "[00:02.00]Line translation"},
+                  "romalrc": {"lyric": "[00:02.00]line pronunciation"}
+                }
+            """.trimIndent(),
             Lyric::class.java,
         ))
         val qq = LyricSourceData.QQMusic(
@@ -238,10 +381,26 @@ class LyricCacheTest {
             variants.map(::lyricVariantOf),
         )
         assertEquals(listOf(1_000, 2_000, 15_800, 15_800), variants.map { it.lyricLine.lines.single().start })
-        assertEquals("line pronunciation", (variants[1].lyricLine.lines.single() as KaraokeLine).phonetic)
+        val wordLine = variants[0].lyricLine.lines.single() as KaraokeLine
+        val timedLine = variants[1].lyricLine.lines.single() as KaraokeLine
+        assertEquals("Word translation", wordLine.translation)
+        assertEquals("word pronunciation", wordLine.phonetic)
+        assertEquals("Line translation", timedLine.translation)
+        assertEquals("line pronunciation", timedLine.phonetic)
+        assertEquals(variants[0], mergeLyrics(sources))
         assertEquals("QRC", buildCacheInfo(sources, variants[2]).third)
         assertEquals("LRC", buildCacheInfo(sources, variants[3]).third)
         assertEquals(lrc, buildCacheInfo(sources, variants[3]).first)
+
+        val legacy = netease.copy(lyric = netease.lyric.copy(ytlrc = null, yromalrc = null))
+        val blank = netease.copy(lyric = netease.lyric.copy(ytlrc = Lyric.Tlyric(" ", 1), yromalrc = Lyric.Romalrc("", 1)))
+        for (source in listOf(legacy, blank)) {
+            val fallback = mergeLyrics(listOf(source))
+            assertEquals(buildLyricVariants(listOf(source)).first(), fallback)
+            val fallbackLine = fallback.lyricLine.lines.single() as KaraokeLine
+            assertEquals("Line translation", fallbackLine.translation)
+            assertEquals("line pronunciation", fallbackLine.phonetic)
+        }
     }
 
     @Test

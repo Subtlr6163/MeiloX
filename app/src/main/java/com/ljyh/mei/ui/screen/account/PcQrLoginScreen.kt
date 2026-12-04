@@ -5,6 +5,7 @@
  */
 package com.ljyh.mei.ui.screen.account
 
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import com.ljyh.mei.ui.component.sheet.MeiloXBottomSheet
 import io.github.neoruaa.glasmio.ui.GlasmioButtonSize
 import com.ljyh.mei.ui.component.sheet.rememberMeiloXSheetScrollEdge
@@ -58,7 +59,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -103,7 +103,7 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.ljyh.mei.R
-import com.ljyh.mei.data.network.NeteaseSessionType
+import com.ljyh.mei.source.shared.OnlineSessionKind
 import io.github.neoruaa.glasmio.ui.GlasmioButton
 import io.github.neoruaa.glasmio.ui.GlasmioCard
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
@@ -140,8 +140,9 @@ fun PcQrLoginScreen(viewModel: PcQrLoginViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
-    val sourceSession by viewModel.sourceSession.collectAsStateWithLifecycle()
-    val isSignedIn = sourceSession.authenticated && sourceSession.kind == com.ljyh.mei.source.shared.OnlineSessionKind.Mobile
+    val boundProviderId by viewModel.boundProviderId.collectAsStateWithLifecycle()
+    val sourceSession = boundProviderId?.let { rememberSourceSessionState(it) }
+    val isSignedIn = sourceSession?.kind == OnlineSessionKind.Mobile
     val hasCamera = remember(context) {
         context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
     }
@@ -237,9 +238,10 @@ fun PcQrLoginScreen(viewModel: PcQrLoginViewModel = hiltViewModel()) {
                         .aspectRatio(0.78f),
                 ) {
                     when {
+                        sourceSession == null -> Unit
                         !isSignedIn -> AccountRequiredContent(
                             onLogin = { showMobileLoginSheet = true },
-                            hasWebSession = sourceSession.authenticated && sourceSession.kind == com.ljyh.mei.source.shared.OnlineSessionKind.Web,
+                            hasWebSession = sourceSession.kind == OnlineSessionKind.Web,
                         )
                         !hasCamera -> UnavailableCameraContent()
                         !permissionGranted -> CameraPermissionContent(
@@ -369,7 +371,7 @@ fun PcQrLoginScreen(viewModel: PcQrLoginViewModel = hiltViewModel()) {
             ),
         ) {
             if (busy) {
-                CircularProgressIndicator(
+                MeiloXProgressIndicator(
                     modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp),
                 )
             }
@@ -475,7 +477,7 @@ internal fun NeteaseMobileLoginSheet(
     }
 
     val requestSmsCode = request@{
-        if (isBusy || smsCountdown > 0) return@request
+        if (isSubmitting || isSendingCode || dismissal.isDismissing || smsCountdown > 0) return@request
         val (normalizedPhone, normalizedCountryCode) = normalizedInput() ?: return@request
         val activity = context.findActivity()
         if (activity == null) {
@@ -483,9 +485,9 @@ internal fun NeteaseMobileLoginSheet(
             return@request
         }
         errorMessage = null
+        isSendingCode = true
         focusManager.clearFocus()
         scope.launch {
-            isSendingCode = true
             runCatching {
                 onRequestSmsCode(activity, normalizedPhone, normalizedCountryCode)
             }.onSuccess { authenticated ->
@@ -500,6 +502,7 @@ internal fun NeteaseMobileLoginSheet(
     }
 
     val submit = submit@{
+        if (isSubmitting || isSendingCode || dismissal.isDismissing) return@submit
         val (normalizedPhone, normalizedCountryCode) = normalizedInput() ?: return@submit
         val credentialsValid = when (loginMethod) {
             NeteaseMobileLoginMethod.Sms ->
@@ -511,9 +514,9 @@ internal fun NeteaseMobileLoginSheet(
             return@submit
         }
         errorMessage = null
+        isSubmitting = true
         focusManager.clearFocus()
         scope.launch {
-            isSubmitting = true
             runCatching {
                 when (loginMethod) {
                     NeteaseMobileLoginMethod.Sms -> onSubmitSms(normalizedPhone, normalizedCountryCode, smsCode.trim())
@@ -718,10 +721,9 @@ internal fun NeteaseMobileLoginSheet(
                 emphasis = GlassEmphasis.Prominent,
             ) {
                 if (isSubmitting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
+                    MeiloXProgressIndicator(
+                        size = 18.dp,
                         color = LocalContentColor.current,
-                        strokeWidth = 2.dp,
                     )
                     Spacer(Modifier.width(8.dp))
                 }
@@ -875,7 +877,7 @@ private fun BusyCameraOverlay(label: String) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        CircularProgressIndicator(color = Color.White)
+        MeiloXProgressIndicator(color = Color.White)
         Text(
             text = label,
             modifier = Modifier.padding(top = 14.dp),

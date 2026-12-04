@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -19,7 +20,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
 import com.ljyh.mei.data.model.mediaId
-import com.ljyh.mei.data.model.supportsNeteaseSongActions
 import com.ljyh.mei.ui.screen.playlist.SongListDetailData
 import com.ljyh.mei.ui.screen.playlist.SongListDetailScreen
 import com.ljyh.mei.ui.screen.playlist.SongListLandscapeLayout
@@ -40,6 +40,8 @@ import com.ljyh.mei.ui.component.playlist.AddToPlaylistSheet
 import com.ljyh.mei.ui.component.playlist.CreatePlaylistSheet
 import com.ljyh.mei.ui.component.playlist.rememberFavoriteTrackIds
 import com.ljyh.mei.ui.component.sheet.rememberMeiloXSheetDismissal
+import com.ljyh.mei.ui.component.item.TrackMenuAnchorState
+import com.ljyh.mei.ui.component.item.rememberTrackMenuAnchorState
 import com.ljyh.mei.ui.component.item.GroupedSongRow
 import com.ljyh.mei.ui.component.item.LandscapeMediaRow
 import com.ljyh.mei.utils.color.ColorExtractionUtils
@@ -95,7 +97,6 @@ import com.ljyh.mei.utils.rememberPreference
 import io.github.neoruaa.glasmio.core.swipeBackExcluded
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
-import io.github.neoruaa.glasmio.glass.GlasmioMenuAnchorState
 import com.ljyh.mei.ui.component.item.TrackMenuTrigger
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderAction
@@ -103,8 +104,7 @@ import io.github.neoruaa.glasmio.ui.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.flowOf
+import com.ljyh.mei.ui.screen.account.observedAccountRevision
 import kotlinx.coroutines.launch
 
 internal fun navigateSourceContent(nav: MeiNavigator, ref: ContentRef) {
@@ -157,7 +157,7 @@ internal fun LazyListScope.sourceContentItems(
     onMore: (Track, Rect) -> Unit,
     keyPrefix: String = "source",
     firstItemTopPadding: Dp = 10.dp,
-    menuAnchorState: GlasmioMenuAnchorState,
+    menuAnchorState: TrackMenuAnchorState,
     subtitle: @Composable (SourceItem) -> String = { sourceItemSubtitle(it) },
 ) {
     val tracks = items.filterIsInstance<SourceItem.TrackItem>().map { it.track }
@@ -244,7 +244,7 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
     val contentRevision by viewModel.contentRevision.collectAsState()
     val nav = LocalNavController.current
     var menu by remember(ref) { mutableStateOf<Pair<Track, Rect>?>(null) }
-    val trackMenuAnchor = rememberGlasmioMenuAnchorState()
+    val trackMenuAnchor = rememberTrackMenuAnchorState()
     val savedResetRevision = contentRevision.takeUnless { ref is ArtistRef }
     var saved by remember(ref, state.providerVersion, state.accountRevision, savedResetRevision) { mutableStateOf<Boolean?>(null) }
     var savedLoading by remember(ref, state.providerVersion, state.accountRevision, contentRevision) { mutableStateOf(false) }
@@ -288,10 +288,8 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
     val playlist = (state.detail as? SourceItem.PlaylistItem)?.playlist
     val album = (state.detail as? SourceItem.AlbumItem)?.album
     val tracks = state.items.filterIsInstance<SourceItem.TrackItem>().map { it.track }
-    val actions = playlist?.editableActions.orEmpty()
-    val canReorder = SourceCapability.PLAYLIST_EDIT in provider?.capabilities.orEmpty() &&
-        PlaylistEditAction.REORDER_TRACKS in actions &&
-        PlaylistEditAction.REORDER_TRACKS in (provider as? PlaylistEditCapability)?.playlistEditActions.orEmpty()
+    val actions = state.playlistEditActions(ref, provider)
+    val canReorder = PlaylistEditAction.REORDER_TRACKS in actions
     val title = state.title.ifBlank {
         stringResource(when (ref) {
             is PlaylistRef -> R.string.library_page_playlists
@@ -307,8 +305,10 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
             onMore = { track, anchor -> menu = track to anchor }, menuAnchorState = trackMenuAnchor)
     } else {
         val context = LocalContext.current
+        val resources = LocalResources.current
         val scope = rememberCoroutineScope()
         val ownerKey = Triple(ref, provider, state.accountRevision)
+        var confirmDelete by remember(ownerKey) { mutableStateOf(false) }
         val selection = rememberDetailSelection(ownerKey)
         var pendingDownload by remember(ownerKey) { mutableStateOf<SourceDetailTracks?>(null) }
         var bulkJob by remember(ownerKey) { mutableStateOf<Job?>(null) }
@@ -348,9 +348,9 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
                     originTrackRef = track.ref)
             }
             viewModel.ensureDetailCurrent(snapshot)
-            DownloadManager.enqueue(context, songs, snapshot.title,
+            val queued = DownloadManager.enqueue(context, songs, snapshot.title,
                 playlistId = "source:${Uri.encode(ref.providerId)}:${ref.type.wireName}:${Uri.encode(ref.contentId)}", downloadPath = downloadPath)
-            Toast.makeText(context, context.getString(R.string.detail_download_queued, songs.size), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, resources.getString(R.string.detail_download_queued, queued), Toast.LENGTH_SHORT).show()
         }
         fun prepareDownload(quality: MusicQuality? = null, ids: Set<String>? = null, prepared: SourceDetailTracks? = null) {
             if (bulkJob?.isActive == true) return
@@ -422,11 +422,9 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
         val displayedMetadata = remember(displayed) { displayed.map { it.value.toMediaMetadata() } }
         val favoriteIds = rememberFavoriteTrackIds(displayedMetadata)
         val listState = rememberLazyListState()
-        val locateTrack = if (ref is PlaylistRef && ref.providerId == ProviderIds.NETEASE &&
-            state.detail?.ref == ref && !searchActive && query.isBlank() && !selection.active) {
-            LocalPlayerConnection.current?.mediaMetadata?.collectAsState()?.value
-                ?.takeIf { it.supportsNeteaseSongActions }?.trackRef
-        } else null
+        val canLocateTrack = ref is PlaylistRef && ref.providerId == ProviderIds.NETEASE &&
+            state.detail?.ref == ref && !searchActive && query.isBlank() && !selection.active
+        val detailRequest = remember(ref) { SourceContentRequest.Detail(ref) }
         val bottomPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
         val declaredCount = playlist?.trackCount ?: album?.trackCount ?: 0
         val count = maxOf(declaredCount, tracks.size)
@@ -444,20 +442,36 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
                 if (declaredCount > 0) (declaredCount - matchingTracks.size).coerceAtLeast(0) else 4
             else -> 0
         }
+        val showCollectionAction = collections?.canWriteCollections == true && collections.canReadCollections &&
+            savedError != SourceErrorCode.UNSUPPORTED
         val detailMenu = detailMenuItems(
             downloadTitle = stringResource(R.string.album_download_all, count),
             subscriptionTitle = stringResource(if (ref is PlaylistRef) {
                 if (saved == true) R.string.detail_playlist_unsubscribe else R.string.detail_playlist_subscribe
             } else if (saved == true) R.string.album_unsubscribe else R.string.album_subscribe),
             subscribed = saved == true,
-            subscriptionEnabled = collections?.canWriteCollections == true && !busy && !savedLoading,
+            showSubscriptionAction = showCollectionAction,
+            subscriptionEnabled = !busy && !savedLoading,
             onDownload = { prepareDownload(it) }, onSelect = selection::start,
             onSubscribe = toggleCollection,
             onRefresh = { selection.finish(); viewModel.refresh() },
         ).toMutableList().apply {
             if (canReorder) add(2, GlasmioCascadingMenuItem(stringResource(R.string.playlist_order_title), "line.3.horizontal",
                 enabled = !busy && order == null, onClick = { openOrder() }))
+            if (ref is PlaylistRef && PlaylistEditAction.UPDATE in actions) {
+                add(GlasmioCascadingMenuItem(stringResource(R.string.detail_playlist_edit), "pencil",
+                    enabled = !busy, onClick = { navigateSourcePlaylistEditor(nav, ref.providerId, ref) }))
+            }
             if (state.detail?.ref == ref) {
+                if ((playlist?.supportsComments == true || album?.supportsComments == true) &&
+                    "comments" in (provider as? SourceFeatureCapability)?.features?.get("social").orEmpty()) {
+                    add(GlasmioCascadingMenuItem(stringResource(R.string.comment_title), "bubble.left.and.bubble.right",
+                        onClick = { Screen.Comment.navigate(nav) {
+                            addPath(Uri.encode(ref.contentId))
+                            addQuery("providerId", Uri.encode(ref.providerId))
+                            addQuery("contentType", ref.type.wireName)
+                        } }))
+                }
                 val cover = state.artworkUrl
                 if (cover.isNotBlank()) add(GlasmioCascadingMenuItem(
                     title = stringResource(R.string.detail_save_cover),
@@ -483,10 +497,14 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
                                 putExtra(Intent.EXTRA_SUBJECT, title)
                                 putExtra(Intent.EXTRA_TEXT, listOfNotNull(title, link).joinToString("\n"))
                             }
-                            context.startActivity(Intent.createChooser(intent, context.getString(R.string.system_share)))
+                            context.startActivity(Intent.createChooser(intent, resources.getString(R.string.system_share)))
                         }
                     },
                 ))
+            }
+            if (ref is PlaylistRef && PlaylistEditAction.DELETE in actions) {
+                add(GlasmioCascadingMenuItem(stringResource(R.string.detail_playlist_delete), "trash",
+                    destructive = true, separatorBefore = true, enabled = !busy, onClick = { confirmDelete = true }))
             }
         }
         SongListDetailScreen(
@@ -523,7 +541,7 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
             onHeaderAction = toggleCollection,
             headerActionIcon = if (saved == true) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
             headerActionLabel = if (savedError != null) "重试" else if (saved == true) "取消收藏" else "收藏",
-            showHeaderAction = collections?.canWriteCollections == true && collections.canReadCollections,
+            showHeaderAction = showCollectionAction,
             headerActionPending = busy || savedLoading, isSubscribed = saved == true,
             onTrackClick = { metadata, index ->
                 if (selection.active) selection.toggle(metadata.mediaId)
@@ -573,9 +591,9 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
                 }
             },
             overlayContent = {
-                locateTrack?.let { track ->
+                if (canLocateTrack) {
                     SourceTrackLocateButton(
-                        viewModel, SourceContentRequest.Detail(ref), state, track, listState,
+                        viewModel, detailRequest, state, listState,
                         leadingItems = 1, // Both layouts reserve a slot for the playlist hero.
                         modifier = Modifier.align(Alignment.BottomEnd),
                     )
@@ -583,6 +601,21 @@ fun SourceContentScreen(ref: ContentRef, viewModel: SourceContentViewModel = hil
                 SourceTrackActions(menu, { menu = null }, viewModel, playlist = playlist, menuAnchorState = trackMenuAnchor)
             },
         )
+        if (ref is PlaylistRef) {
+            GlasmioAlertDialog(
+                visible = confirmDelete && PlaylistEditAction.DELETE in actions,
+                onDismissRequest = { confirmDelete = false },
+                title = stringResource(R.string.detail_playlist_delete),
+                message = stringResource(R.string.detail_playlist_delete_confirmation, title),
+                buttons = listOf(
+                    GlasmioAlertButtonSpec(stringResource(R.string.cancel), { confirmDelete = false }, GlasmioAlertButtonRole.Cancel),
+                    GlasmioAlertButtonSpec(stringResource(R.string.delete), {
+                        confirmDelete = false
+                        viewModel.deletePlaylist(ref) { nav.navigateUp() }
+                    }, GlasmioAlertButtonRole.Destructive, enabled = !busy),
+                ),
+            )
+        }
         var retainedOrder by remember(ownerKey) { mutableStateOf<PlaylistOrderState<TrackRef>?>(null) }
         order?.let { current -> SideEffect { retainedOrder = current } }
         (order ?: retainedOrder)?.let { current ->
@@ -675,7 +708,7 @@ private fun SourceArtistDetail(
     onFollow: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
     onMore: (Track, Rect) -> Unit,
-    menuAnchorState: GlasmioMenuAnchorState,
+    menuAnchorState: TrackMenuAnchorState,
 ) {
     val nav = LocalNavController.current
     val player = LocalPlayerConnection.current
@@ -706,7 +739,8 @@ private fun SourceArtistDetail(
             background.seedColor ?: Color.Gray, background.color, background.endColor) }
         val songSection: @Composable () -> Unit = {
             if (tracks.isNotEmpty()) {
-                SectionTitle(stringResource(R.string.artist_hot_songs), onClick = onAllSongs)
+                SectionTitle(stringResource(R.string.artist_hot_songs), onClick = onAllSongs,
+                    topPadding = if (!landscape && albums.isNotEmpty()) 12.dp else 20.dp)
                 tracks.take(10).forEachIndexed { index, track ->
                     Column(Modifier.padding(horizontal = 20.dp)) {
                         DetailTrackRow(track.toMediaMetadata(), index + 1, showArtwork = true,
@@ -722,7 +756,7 @@ private fun SourceArtistDetail(
             if (albums.isNotEmpty() || state.albumsHasMore || state.albumsError != null || state.albumsLoading) {
                 Column {
                     SectionTitle(stringResource(R.string.artist_albums), onClick = onAllAlbums,
-                        landscape = landscape, topPadding = 16.dp)
+                        landscape = landscape, topPadding = if (landscape) 16.dp else 24.dp)
                     LazyRow(contentPadding = glasmioHorizontalContentPadding(PaddingValues(horizontal = if (landscape)
                         com.ljyh.mei.constants.DetailPageHorizontalPadding else 20.dp)),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -772,8 +806,8 @@ private fun SourceArtistDetail(
         ArtistDetailPageLayout(title = state.title, background = background, scrollState = scroll,
             coverUrl = state.artworkUrl.takeUnless { showHeaderShimmer }.orEmpty(),
             landscape = landscape, popularSongsHeightPx = popularHeightPx, onBack = nav::navigateUp,
-            header = { _ ->
-                if (showHeaderShimmer) ArtistHeaderShimmer(landscape) else ArtistDetailHeader(
+            header = { titleModifier ->
+                if (showHeaderShimmer) ArtistHeaderShimmer(landscape, titleModifier) else ArtistDetailHeader(
                     name = state.title, subtitle = subtitle, cover = state.artworkUrl, accent = accent,
                     canPlayHotSongs = tracks.isNotEmpty() && player != null,
                     isFollowed = followed == true, isFollowLoading = followLoading,
@@ -781,7 +815,8 @@ private fun SourceArtistDetail(
                     onPlayHotSongs = { if (tracks.isNotEmpty()) onPlay(tracks, 0) },
                     onFollowClick = onFollow,
                     landscape = landscape, canFollow = canFollow,
-                    artistLogo = state.artistLogo.takeIf { artist?.ref == ref })
+                    artistLogo = state.artistLogo.takeIf { artist?.ref == ref },
+                    titleModifier = titleModifier)
             }, latestRelease = latestRelease, songSection = songSection, albumSection = albumSection,
             popularSongs = popularSongs, footer = {
                 state.error?.let { error -> item("artist-error") {
@@ -857,7 +892,7 @@ fun SourceArtistCatalogScreen(ref: ArtistRef, albums: Boolean, viewModel: Source
     var query by rememberSaveable(ref, albums, stateSaver = androidx.compose.ui.text.input.TextFieldValue.Saver) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue()) }
     var searchActive by remember(ref, albums) { mutableStateOf(false) }
     var menu by remember(ref) { mutableStateOf<Pair<Track, Rect>?>(null) }
-    val trackMenuAnchor = rememberGlasmioMenuAnchorState()
+    val trackMenuAnchor = rememberTrackMenuAnchorState()
     val tracks = state.items.filterIsInstance<SourceItem.TrackItem>().map { it.track }
     val records = state.sections.flatMap { it.items }.filterIsInstance<SourceItem.AlbumItem>().map { it.album }
     val visibleTracks = remember(tracks, query.text) { sourceDetailMatches(tracks, query.text) }
@@ -956,7 +991,8 @@ fun SourceArtistCatalogScreen(ref: ArtistRef, albums: Boolean, viewModel: Source
                     detail = stringResource(R.string.playlist_song_count, album.trackCount),
                     onClick = { navigateSourceContent(nav, album.ref) },
                     modifier = Modifier.padding(horizontal = if (landscape) 32.dp else 20.dp),
-                    album = "", favorite = saved, showDivider = album != visibleAlbums.lastOrNull())
+                    album = "", favorite = saved, showDivider = album != visibleAlbums.lastOrNull(),
+                    prioritizeDetail = true)
             }
             state.albumsError?.let { error -> item("catalog-albums-error") {
                 GlasmioListRow(sourceErrorMessage(error), trailing = { Text(stringResource(R.string.retry)) },
@@ -1088,7 +1124,7 @@ fun SourcePlaylistEditorScreen(providerId: String, playlistId: String? = null, v
         } }
     }
     GlasmioAlertDialog(visible = message != null, onDismissRequest = viewModel::dismissMessage, title = "操作失败",
-        message = message?.let(::sourceErrorMessage).orEmpty(), buttons = listOf(GlasmioAlertButtonSpec("好", onClick = viewModel::dismissMessage)))
+        message = message?.let { sourceErrorMessage(it) }.orEmpty(), buttons = listOf(GlasmioAlertButtonSpec("好", onClick = viewModel::dismissMessage)))
 }
 
 @Composable
@@ -1122,9 +1158,7 @@ private fun SourcePlaylistPicker(
     var showCreate by remember(track.providerId, provider, state.accountRevision) { mutableStateOf(false) }
     val canCreate = SourceCapability.PLAYLIST_EDIT in provider?.capabilities.orEmpty() &&
         PlaylistEditAction.CREATE in (provider as? PlaylistEditCapability)?.playlistEditActions.orEmpty()
-    val currentAccountRevision by remember(provider) {
-        (provider as? AccountRevisionCapability)?.accountRevision ?: flowOf(null)
-    }.collectAsState(initial = ((provider as? AccountRevisionCapability)?.accountRevision as? StateFlow<String?>)?.value)
+    val currentAccountRevision = (provider as? AccountRevisionCapability)?.accountRevision.observedAccountRevision()
     LaunchedEffect(track) {
         if (asSheet) viewModel.dismissMessage()
         viewModel.open(SourceContentRequest.Library(
@@ -1187,5 +1221,5 @@ private fun SourcePlaylistPicker(
         },
     )
     GlasmioAlertDialog(visible = message != null, onDismissRequest = viewModel::dismissMessage, title = "操作失败",
-        message = message?.let(::sourceErrorMessage).orEmpty(), buttons = listOf(GlasmioAlertButtonSpec("好", onClick = viewModel::dismissMessage)))
+        message = message?.let { sourceErrorMessage(it) }.orEmpty(), buttons = listOf(GlasmioAlertButtonSpec("好", onClick = viewModel::dismissMessage)))
 }

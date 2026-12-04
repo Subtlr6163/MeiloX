@@ -86,8 +86,10 @@ val ciRunAttempt = if (isCanonicalCi) providers.gradleProperty("mei.ciRunAttempt
 
 android {
     namespace = "com.ljyh.mei"
-    compileSdk = 37
-    ndkVersion = "29.0.14206865"
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
+    ndkVersion = "27.1.12297006"
     useLibrary("android.test.mock")
     testBuildType = providers.gradleProperty("mei.instrumentationBuildType").orElse("debug").get()
     sourceSets.named("main") {
@@ -104,8 +106,8 @@ android {
             .get()
         minSdk = 31
         targetSdk = 37
-        versionCode = 17
-        versionName = "1.56"
+        versionCode = 18
+        versionName = "2.0.0"
         buildConfigField("long", "BUILD_NUMBER", "${buildNumber}L")
         buildConfigField("String", "BUILD_COMMIT_SHA", "\"$buildCommitSha\"")
         buildConfigField("boolean", "BUILD_SOURCE_DIRTY", buildSourceDirty.toString())
@@ -114,8 +116,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["mei_build_id"] =
             "number=$buildNumber;sha=$buildCommitSha;dirty=$buildSourceDirty;ci=$ciRunNumber.$ciRunAttempt"
-        manifestPlaceholders["superlyricapi_version_name"] = "3.4"
-        manifestPlaceholders["superlyricapi_version_code"] = "34"
+        manifestPlaceholders["superlyricapi_version_name"] = "4.0"
+        manifestPlaceholders["superlyricapi_version_code"] = "40"
         ndk {
             //noinspection ChromeOsAbiSupport
             abiFilters += "arm64-v8a"
@@ -123,6 +125,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments += "-DANDROID_STL=c++_shared"
+                arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
             }
         }
     }
@@ -159,8 +162,6 @@ android {
         // Direct-distribution APKs prioritize download size. Android extracts these
         // entries at install time instead of mmap'ing them directly from the APK.
         jniLibs.useLegacyPackaging = true
-        // The bundled Netease SDK and Oboe share the compatible libc++ runtime.
-        jniLibs.pickFirsts += "lib/arm64-v8a/libc++_shared.so"
         dex.useLegacyPackaging = true
     }
 }
@@ -196,12 +197,12 @@ ksp {
 }
 
 dependencies {
-    val glasmioVersion = providers.gradleProperty("glasmio.version").orElse("0.1.3")
-    implementation("androidx.webkit:webkit:1.14.0")
-    implementation("io.github.dokar3:quickjs-kt:1.0.18")
+    val glasmioVersion = providers.gradleProperty("glasmio.version").orElse("0.1.6")
     implementation("io.github.neoruaa.glasmio:glasmio-scaffold:${glasmioVersion.get()}")
     implementation("io.github.neoruaa.glasmio:glasmio-preference:${glasmioVersion.get()}")
 
+    implementation(libs.androidx.webkit)
+    implementation(libs.quickjs.kt)
     implementation(libs.oboe)
     implementation(libs.androidx.core.ktx)
     implementation(libs.bcprov.jdk18on)
@@ -219,6 +220,7 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.mlkit.barcode.scanning)
+    implementation(libs.qr.code.generator)
     implementation(libs.miuix.navigation3.ui.android)
     implementation(libs.miuix.ui.android)
     implementation(libs.androidx.navigation3.runtime)

@@ -31,11 +31,9 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.Dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.media3.common.util.UnstableApi
-import com.ljyh.mei.constants.PlayerStyle
-import com.ljyh.mei.constants.PlayerStyleKey
 import com.ljyh.mei.ui.component.CopyNamePopoverHost
+import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicLandscapePlayer
 import com.ljyh.mei.ui.component.player.component.applemusic.AppleMusicPlayer
-import com.ljyh.mei.ui.component.player.component.classic.ClassicPlayer
 import com.ljyh.mei.ui.component.player.overlay.CommonOverlayHandler
 import com.ljyh.mei.ui.component.player.overlay.PlayerOverlayHandler
 import com.ljyh.mei.ui.component.player.overlay.rememberOverlayHandler
@@ -62,7 +60,6 @@ import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.model.metadata
 import com.ljyh.mei.playback.PrivateFmMode
 import com.ljyh.mei.source.script.sourceTrackArtwork
-import com.ljyh.mei.utils.rememberEnumPreference
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCombinedBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 
@@ -77,6 +74,8 @@ internal class AutoMixVisuals(
     val incomingPositionMs: () -> Long,
 ) {
     fun artworkProgress(): Float = autoMixArtworkEasing.transform(afterPivot(3_000f))
+
+    fun lyricProgress(): Float = artworkProgress()
 
     fun backgroundProgress(): Float = autoMixBackgroundEasing.transform(afterPivot(6_000f))
 
@@ -148,9 +147,6 @@ fun BottomSheetPlayer(
         rememberRasterizedBackdrop(playerCoverBackdrop, enabled = progressUpdatesEnabled),
     )
 
-    // 获取播放器样式
-    val playerStyle by rememberEnumPreference(PlayerStyleKey, defaultValue = PlayerStyle.AppleMusic)
-
     // 创建公共状态容器
     val stateContainer = rememberPlayerStateContainer(
         playerViewModel = playerViewModel,
@@ -165,7 +161,8 @@ fun BottomSheetPlayer(
     }
     val roamingMode by playerConnection.privateFmMode.collectAsStateWithLifecycle()
     val roamingScene by playerConnection.privateFmScene.collectAsStateWithLifecycle()
-    val roamingModeLabel = if (stateContainer.isFMMode.value &&
+    val supportsFmModes by playerConnection.service.queueManager.privateFmModesAvailable.collectAsStateWithLifecycle()
+    val roamingModeLabel = if (supportsFmModes && stateContainer.isFMMode.value &&
         playerConnection.service.queueManager.similarFmSourceIds == null
     ) {
         when (roamingMode) {
@@ -202,6 +199,9 @@ fun BottomSheetPlayer(
         !mixPromoted || (it.incoming.trackRef != currentMetadata?.trackRef && it.outgoing?.trackRef == currentMetadata?.trackRef)
     }
     val upcomingArtworkMetadata = (activeMix?.incoming ?: upcomingMixTrack)?.takeIf { progressUpdatesEnabled }
+    LaunchedEffect(playerConnection.service.lyricManager, upcomingArtworkMetadata?.trackRef) {
+        upcomingArtworkMetadata?.let(playerConnection.service.lyricManager::preloadLyrics)
+    }
     val mixArtworkMetadata = displayedMix?.incoming?.takeIf {
         it.coverUrl.isNotBlank() && (!mixPromoted || it.coverUrl == playingMetadata?.coverUrl)
     }
@@ -266,50 +266,31 @@ fun BottomSheetPlayer(
         LocalBlurBackdrop provides playerBackdrop,
     ) {
         CopyNamePopoverHost(Modifier.fillMaxSize()) {
-            when (playerStyle) {
-                PlayerStyle.AppleMusic -> {
-                    // 横屏模式下直接进入经典模式
-                    if( device.isLandscape){
-                        ClassicPlayer(
-                            state = state,
-                            modifier = modifier,
-                            stateContainer = stateContainer,
-                            overlayHandler = overlayHandler,
-                            collapsedBackdrop = collapsedBackdrop,
-                            playerBackgroundBackdrop = playerBackgroundBackdrop,
-                            playerContentBackdrop = playerContentBackdrop,
-                            compactMiniPlayerProgress = compactMiniPlayerProgress,
-                            miniPlayerVerticalOffset = miniPlayerVerticalOffset,
-                        )
-                    }else{
-                        AppleMusicPlayer(
-                            state = state,
-                            modifier = modifier,
-                            stateContainer = stateContainer,
-                            overlayHandler = overlayHandler,
-                            collapsedBackdrop = collapsedBackdrop,
-                            playerBackgroundBackdrop = playerBackgroundBackdrop,
-                            playerContentBackdrop = playerContentBackdrop,
-                            playerCoverBackdrop = playerCoverBackdrop,
-                            compactMiniPlayerProgress = compactMiniPlayerProgress,
-                            miniPlayerVerticalOffset = miniPlayerVerticalOffset,
-                        )
-                    }
-
-                }
-                PlayerStyle.Classic -> {
-                    ClassicPlayer(
-                        state = state,
-                        modifier = modifier,
-                        stateContainer = stateContainer,
-                        overlayHandler = overlayHandler,
-                        collapsedBackdrop = collapsedBackdrop,
-                        playerBackgroundBackdrop = playerBackgroundBackdrop,
-                        playerContentBackdrop = playerContentBackdrop,
-                        compactMiniPlayerProgress = compactMiniPlayerProgress,
-                        miniPlayerVerticalOffset = miniPlayerVerticalOffset,
-                    )
-                }
+            if (device.isLandscape) {
+                AppleMusicLandscapePlayer(
+                    state = state,
+                    modifier = modifier,
+                    stateContainer = stateContainer,
+                    overlayHandler = overlayHandler,
+                    collapsedBackdrop = collapsedBackdrop,
+                    playerBackgroundBackdrop = playerBackgroundBackdrop,
+                    playerContentBackdrop = playerContentBackdrop,
+                    compactMiniPlayerProgress = compactMiniPlayerProgress,
+                    miniPlayerVerticalOffset = miniPlayerVerticalOffset,
+                )
+            } else {
+                AppleMusicPlayer(
+                    state = state,
+                    modifier = modifier,
+                    stateContainer = stateContainer,
+                    overlayHandler = overlayHandler,
+                    collapsedBackdrop = collapsedBackdrop,
+                    playerBackgroundBackdrop = playerBackgroundBackdrop,
+                    playerContentBackdrop = playerContentBackdrop,
+                    playerCoverBackdrop = playerCoverBackdrop,
+                    compactMiniPlayerProgress = compactMiniPlayerProgress,
+                    miniPlayerVerticalOffset = miniPlayerVerticalOffset,
+                )
             }
             PlayerSheetArtworkOverlay(sheetLayers)
         }

@@ -1,6 +1,7 @@
 package com.ljyh.mei.ui.screen.artist
 
 import com.ljyh.mei.ui.theme.withIosOpticalSize
+import com.ljyh.mei.ui.component.item.TrackMenuAnchorState
 import com.ljyh.mei.ui.component.item.trackPressViewport
 import com.ljyh.mei.ui.component.home.homeArtworkBorder
 import com.ljyh.mei.ui.component.item.FixedCardCaption
@@ -111,7 +112,10 @@ import com.ljyh.mei.ui.component.shimmer.TextPlaceholder
 import com.ljyh.mei.ui.local.LocalColorfulPageBackgrounds
 import com.ljyh.mei.ui.local.LocalPageAppearance
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
+import com.ljyh.mei.ui.navigation.MeiloXDetailTitlePosition
 import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
+import com.ljyh.mei.ui.navigation.registerMeiloXNavigationViewport
+import com.ljyh.mei.ui.navigation.rememberMeiloXDetailTitleProgress
 import com.ljyh.mei.ui.theme.LocalAccentSeedColor
 import com.ljyh.mei.ui.theme.MusicTheme
 import io.github.neoruaa.glasmio.core.IosTypography
@@ -120,7 +124,6 @@ import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.defaultGlassColors
-import io.github.neoruaa.glasmio.glass.GlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -145,7 +148,7 @@ internal fun ArtistDetailPageLayout(
     landscape: Boolean,
     popularSongsHeightPx: Int,
     onBack: () -> Unit,
-    header: @Composable (PaddingValues) -> Unit,
+    header: @Composable (Modifier) -> Unit,
     latestRelease: (@Composable () -> Unit)?,
     songSection: @Composable () -> Unit,
     popularSongs: (@Composable (Dp) -> Unit)?,
@@ -153,13 +156,12 @@ internal fun ArtistDetailPageLayout(
     isArtistUnavailable: Boolean = false,
     footer: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {},
 ) {
+    if (!isArtistUnavailable) registerMeiloXNavigationViewport(scrollState)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        // The hero and the glass collapse follow the actual available page width.
-        val heroHeightPx = with(LocalDensity.current) { if (landscape) 400.dp.toPx() else maxWidth.toPx() }
-        val topBarCollapseProgress by remember(scrollState, heroHeightPx) { derivedStateOf {
-            if (scrollState.firstVisibleItemIndex > 0) 1f else
-                (scrollState.firstVisibleItemScrollOffset / (heroHeightPx * 0.6f).coerceAtLeast(1f)).coerceIn(0f, 1f)
-        } }
+        val titlePosition = remember(scrollState, landscape) { MeiloXDetailTitlePosition() }
+        val titleProgress = rememberMeiloXDetailTitleProgress(titlePosition) {
+            scrollState.firstVisibleItemIndex > 0
+        }
         val blurDistancePx = with(LocalDensity.current) { 56.dp.toPx() }
         val topBarBlurProgress by remember(scrollState, blurDistancePx) { derivedStateOf {
             if (scrollState.firstVisibleItemIndex > 0) 1f else
@@ -176,9 +178,11 @@ internal fun ArtistDetailPageLayout(
         var headerTop by remember { mutableIntStateOf(0) }
             MeiloXPinnedPage(
                 title = title,
+                scrollBarState = if (isArtistUnavailable) null else scrollState,
+                modifier = titlePosition.pageModifier,
                 bottomPadding =
                     LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding(),
-                collapseProgress = topBarCollapseProgress,
+                collapseProgressProvider = { titleProgress.value },
                 topBarBlurProgress = topBarBlurProgress,
                 onNavigateBack = onBack,
                 backgroundColor = background.color,
@@ -241,9 +245,9 @@ internal fun ArtistDetailPageLayout(
                                     Modifier.onLayoutRectChanged(throttleMillis = 0, debounceMillis = 0) {
                                         headerTop = it.positionInRoot.y
                                     },
-                                ) { header(contentPadding) }
+                                ) { header(titlePosition.titleModifier) }
                             } else {
-                                header(contentPadding)
+                                header(titlePosition.titleModifier)
                             }
                         }
 
@@ -415,6 +419,7 @@ internal fun ArtistDetailHeader(
     landscape: Boolean = false,
     canFollow: Boolean = true,
     artistLogo: AppleArtistLogo? = null,
+    titleModifier: Modifier = Modifier,
 ) {
     val colors = LocalGlassColors.current
     val playHotSongsLabel = stringResource(R.string.artist_play_hot_songs)
@@ -445,7 +450,9 @@ internal fun ArtistDetailHeader(
                 Color(it or 0xFF000000.toInt())
             }
             val buttonAccent = appleAccent ?: accent
-            val titlePadding = Modifier.padding(horizontal = DetailPageHorizontalPadding).padding(top = 8.dp)
+            val titlePadding = Modifier.padding(horizontal = DetailPageHorizontalPadding)
+                .padding(top = if (landscape) 8.dp else 12.dp)
+                .then(titleModifier)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -483,7 +490,7 @@ internal fun ArtistDetailHeader(
                         Text(
                             text = name,
                             style = if (landscape) IosTypography.title2.copy(fontSize = 32.sp, lineHeight = 36.sp)
-                            else IosTypography.title2.copy(fontSize = 24.sp),
+                            else IosTypography.title2.copy(fontSize = 28.sp, lineHeight = 30.sp),
                             color = colors.content,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
@@ -494,7 +501,7 @@ internal fun ArtistDetailHeader(
                     if (subtitle.isNotBlank()) {
                         Text(
                             text = subtitle,
-                            style = IosTypography.subheadline,
+                            style = if (landscape) IosTypography.subheadline else IosTypography.subheadline.copy(fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.SemiBold),
                             color = colors.secondaryContent,
                             textAlign = TextAlign.Center,
                             maxLines = 2,
@@ -505,7 +512,7 @@ internal fun ArtistDetailHeader(
                 }
 
                 Row(
-                    modifier = Modifier.padding(top = 18.dp, bottom = if (landscape) 8.dp else 16.dp),
+                    modifier = Modifier.padding(top = if (landscape) 18.dp else 16.dp, bottom = if (landscape) 8.dp else 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -691,7 +698,7 @@ fun AlbumCardShimmer(artworkSize: Dp = 116.dp) {
 // ─── Header Shimmer ───────────────────────────────────────────────────────────
 
 @Composable
-fun ArtistHeaderShimmer(landscape: Boolean = false) {
+fun ArtistHeaderShimmer(landscape: Boolean = false, titleModifier: Modifier = Modifier) {
     ShimmerHost {
         ArtistHeroLayout(
             landscape = landscape,
@@ -708,7 +715,8 @@ fun ArtistHeaderShimmer(landscape: Boolean = false) {
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     TextPlaceholder(
-                        Modifier.padding(top = 8.dp)
+                        Modifier.padding(top = if (landscape) 8.dp else 12.dp)
+                            .then(titleModifier)
                             .width(180.dp)
                             .height(
                                 if (landscape)
@@ -732,7 +740,7 @@ fun ArtistHeaderShimmer(landscape: Boolean = false) {
                         verticalPadding = if (landscape) 0.dp else 4.dp,
                     )
                     Row(
-                        Modifier.padding(top = 18.dp, bottom = if (landscape) 8.dp else 16.dp),
+                        Modifier.padding(top = if (landscape) 18.dp else 16.dp, bottom = if (landscape) 8.dp else 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(24.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -817,7 +825,7 @@ internal fun ArtistFeaturedAlbumLayout(
     val coverSize = if (landscape) artworkHeight else 88.dp
     Row(
         Modifier.fillMaxWidth().padding(horizontal = if (landscape) DetailPageHorizontalPadding else 20.dp)
-            .padding(top = if (landscape) 0.dp else 12.dp, bottom = if (landscape) 0.dp else 4.dp)
+            .padding(top = if (landscape) 0.dp else 8.dp, bottom = if (landscape) 0.dp else 8.dp)
             .then(if (landscape) Modifier else Modifier.clip(shape)
                 .background(colors.content.copy(alpha = 0.10f))
                 .border(ArtistCardStrokeWidth, ArtistCardStrokeColor, shape))
@@ -858,7 +866,7 @@ internal fun ArtistPopularSongs(
     onClick: (Int) -> Unit,
     onMore: (MediaMetadata, Rect) -> Unit,
     onHeightChanged: (Int) -> Unit,
-    menuAnchorState: GlasmioMenuAnchorState? = null,
+    menuAnchorState: TrackMenuAnchorState? = null,
 ) {
     val spacing = homeCardSpacing(true)
     val columnWidth = minOf(

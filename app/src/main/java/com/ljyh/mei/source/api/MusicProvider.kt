@@ -52,7 +52,12 @@ data class AudioResource(
 ) {
     override fun toString(): String = "AudioResource(quality=$quality, cachePolicy=$cachePolicy)"
 }
-data class SourceLyrics(val text: String, val translation: String? = null)
+data class SourceLyrics(
+    val text: String,
+    val translation: String? = null,
+    val wordTimed: String? = null,
+    val romanization: String? = null,
+)
 
 interface MusicProvider {
     val id: String
@@ -62,6 +67,7 @@ interface MusicProvider {
     val capabilities: Set<SourceCapability>
     val status: SourceStatus get() = SourceStatus.READY
     val isBuiltIn: Boolean get() = false
+    val canSupplyFallback: Boolean get() = true
 }
 interface CatalogCapability {
     suspend fun search(query: String, page: PageRequest = PageRequest()): SourcePage<Track>
@@ -69,6 +75,16 @@ interface CatalogCapability {
 }
 interface PlaybackCapability {
     suspend fun resolve(ref: TrackRef, requestedQuality: String): AudioResource
+}
+/** Playback-only sources can resolve a known original recording without a searchable catalog. */
+interface OriginalTrackPlaybackCapability {
+    val originalTrackPlaybackOnly: Boolean get() = true
+    fun supportsOriginalTrack(ref: TrackRef): Boolean
+    suspend fun resolveOriginalTrack(
+        track: Track,
+        requestedQuality: String,
+        acceptsResource: (AudioResource) -> Boolean = { true },
+    ): AudioResource
 }
 interface LyricsCapability { suspend fun getLyrics(ref: TrackRef): SourceLyrics? }
 interface QualityCapability { suspend fun availableQualities(ref: TrackRef): List<String> }

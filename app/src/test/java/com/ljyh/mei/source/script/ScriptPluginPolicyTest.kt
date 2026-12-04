@@ -2,6 +2,7 @@ package com.ljyh.mei.source.script
 
 import com.ljyh.mei.source.api.SourceException
 import com.ljyh.mei.source.api.*
+import com.ljyh.mei.source.lyrics.NeteaseCloudLyricClient
 import com.google.gson.JsonParser
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.async
@@ -31,9 +32,157 @@ import org.junit.Assert.*
 import org.junit.Test
 import com.ljyh.mei.data.network.NeteaseWireCodec
 import okhttp3.FormBody
+import okhttp3.Headers.Companion.headersOf
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.RequestBody.Companion.toRequestBody
 
 class ScriptPluginPolicyTest {
+    @Test fun lxCatalogUsesTheMatchedPlatformsIdsAndRejectsAmbiguousRecordings() = runTest {
+        val origin = Track(TrackRef("netease", "42"), "Song", listOf(SourceArtist("Artist")), SourceAlbum("Album"), 180_000)
+        fun row(json: String) = JsonParser.parseString(json).asJsonObject
+        val wy = LxPlaybackCatalog.candidates(origin, "wy").single()
+        assertEquals(42L, wy.get("songId").asLong)
+        assertTrue(wy.getAsJsonObject("_types").has("128k"))
+        val qqOrigin = origin.copy(ref = TrackRef("qqmusic", "42"))
+        val studio = row("""{"id":81,"name":"Song","artists":[{"name":"Artist"}],"album":{"id":9,"name":"Album"},"duration":180040}""")
+        val differentArtist = studio.deepCopy().apply {
+            addProperty("id", 42)
+            getAsJsonArray("artists")[0].asJsonObject.addProperty("name", "Other")
+        }
+        val demo = studio.deepCopy().apply {
+            addProperty("id", 83)
+            getAsJsonObject("album").addProperty("name", "Album demo")
+        }
+        val live = studio.deepCopy().apply { addProperty("id", 84); add("alias", JsonParser.parseString("""["Live"]""")) }
+        val clip = studio.deepCopy().apply { addProperty("id", 85); addProperty("duration", 30_000) }
+        val wrongVersions = listOf(differentArtist, demo, live, clip)
+        assertNull(LxPlaybackCatalog.match(qqOrigin, "wy", wrongVersions))
+        val wyMatch = requireNotNull(LxPlaybackCatalog.match(qqOrigin, "wy", wrongVersions + studio))
+        assertEquals(81L, wyMatch.get("songId").asLong)
+        assertEquals("81", wyMatch.get("songmid").asString)
+        assertEquals("9", wyMatch.get("albumId").asString)
+        assertNull(LxPlaybackCatalog.match(qqOrigin, "wy", listOf(studio, studio.deepCopy().apply { addProperty("id", 86) })))
+        val qq = row("""{"songmid":"SongMid","songid":100,"songname":"Song","singer":[{"name":"Artist"}],
+            "interval":180,"albumname":"Album","albummid":"AlbumMid","media_mid":"MediaMid"}""")
+        val tx = requireNotNull(LxPlaybackCatalog.match(origin, "tx", listOf(qq)))
+        assertEquals("SongMid", tx.get("songmid").asString)
+        assertEquals(100L, tx.get("songId").asLong)
+        assertEquals("MediaMid", tx.get("strMediaMid").asString)
+        assertNull(LxPlaybackCatalog.match(origin, "tx", listOf(qq, qq.deepCopy().apply { addProperty("songid", 101) })))
+        val kg = row("""{"Audioid":54,"OriSongName":"Song","FileHash":"low","HQFileHash":"high","ResFileHash":"000",
+            "Singers":[{"name":"Artist"}],"AlbumName":"Album","Duration":180}""")
+        val hashes = requireNotNull(LxPlaybackCatalog.match(origin, "kg", listOf(kg))).getAsJsonObject("_types")
+        assertEquals(setOf("128k", "320k"), hashes.keySet())
+        assertEquals("high", hashes.getAsJsonObject("320k").get("hash").asString)
+        val mg = row("""{"contentId":"600913000007639264","copyrightId":"6005751YL8P","songId":"1135162566","name":"Song",
+            "length":"00:03:00","singers":[{"name":"Artist"}],"albums":[{"name":"Album","id":"56"}]}""")
+        val migu = requireNotNull(LxPlaybackCatalog.match(origin, "mg", listOf(mg)))
+        assertEquals("600913000007639264", migu.get("contentId").asString)
+        assertEquals("1135162566", migu.get("songmid").asString)
+        assertEquals("6005751YL8P", migu.get("copyrightId").asString)
+        assertNull(LxPlaybackCatalog.match(origin, "mg", listOf(mg.apply { addProperty("length", "00:00:30") })))
+    }
+
+    @Test fun missingCompatibilityGrantsExposeOnlyTheExactApprovableDomain() {
+        val requested = mutableListOf<String>()
+        val policy = ScriptNetworkPolicy(listOf("known.example"), strictRedirects = true, onMissingDomain = { requested += it })
+        val upgraded = ScriptNetworkPolicy.compatibilityUrl("http://media.example:80/audio?ticket=opaque")
+        assertEquals("https://media.example/audio?ticket=opaque", upgraded)
+        val direct = assertThrows(SourceException::class.java) { policy.validateUrl(upgraded) }
+        assertEquals(SourceErrorCode.PERMISSION_DENIED, direct.code)
+        for (url in listOf("https://127.0.0.1", "https://media.example:8888/audio", "https://secret@private.example/audio")) {
+            assertThrows(SourceException::class.java) { policy.validateUrl(url) }
+            assertEquals(SourceErrorCode.PLUGIN, assertThrows(SourceException::class.java) {
+                policy.validateCompatibilityRedirectTarget(url)
+            }.code)
+        }
+        val redirect = assertThrows(SourceException::class.java) {
+            policy.validateCompatibilityRedirectTarget("https://cdn.example/audio")
+        }
+        val generic = SourceException(SourceErrorCode.PERMISSION_DENIED)
+        assertSame(direct, ScriptNetworkPolicy.preferredCompatibilityFailure(generic, direct))
+        assertSame(redirect, ScriptNetworkPolicy.preferredCompatibilityFailure(direct, redirect))
+        assertSame(redirect, ScriptNetworkPolicy.preferredCompatibilityFailure(redirect, direct))
+        assertEquals(listOf("media.example"), requested)
+        policy.reportMissingDomain(redirect)
+        assertEquals(listOf("media.example", "cdn.example"), requested)
+    }
+
+    @Test fun mediaRedirectsUseTlsAndKeepTheDestinationGrantBoundary() {
+        val policy = ScriptNetworkPolicy(listOf("api.example", "cdn.example"), strictRedirects = true, onMissingDomain = {})
+        val request = Request.Builder().url("https://api.example/media").head().build()
+        fun redirect(location: String) = response(byteArrayOf(), code = 302).newBuilder()
+            .request(request).header("Location", location).build()
+
+        redirect("http://cdn.example/song?token=a%2Fb").use {
+            assertEquals("https://cdn.example/song?token=a%2Fb", policy.secureCompatibilityRedirect(it).header("Location"))
+        }
+        redirect("/song").use { assertSame(it, policy.secureCompatibilityRedirect(it)) }
+        for ((target, code) in listOf("http://unapproved.example/song" to SourceErrorCode.PERMISSION_DENIED,
+            "http://cdn.example:1234/song" to SourceErrorCode.PLUGIN, "https://user@cdn.example/song" to SourceErrorCode.PLUGIN)) {
+            assertEquals(code, assertThrows(SourceException::class.java) {
+                policy.secureCompatibilityRedirect(redirect(target))
+            }.code)
+        }
+        val mediaLength = ScriptNetworkPolicy.MAX_RESPONSE_BYTES + 30L
+        response(byteArrayOf(), mediaLength).newBuilder().request(request).header("Content-Length", mediaLength.toString()).build().use {
+            val payload = policy.responsePayload(it, "utf8")
+            assertEquals("", payload.get("body").asString)
+            assertEquals(mediaLength.toString(), payload.getAsJsonObject("headers").get("Content-Length").asString)
+        }
+    }
+
+    @Test fun compatibilityAudioRevocationGuardsPreviouslyIssuedHandlesAndUnstartedCalls() {
+        val policy = ScriptNetworkPolicy(listOf("media.example.com"), strictRedirects = true)
+        val resource = AudioResource("https://media.example.com/track", "standard")
+        val directory = java.io.File(".")
+        var current = true
+        val handle = ScriptAudioResources.register("compatibility-audio-fixture", resource, policy, directory) { current }
+        val native = ScriptAudioResources.register("native-audio-fixture", resource, policy, directory)
+        try {
+            assertTrue(ScriptAudioResources.isRegistered(handle.uri))
+            val entry = ScriptAudioResources.entry(handle.uri)
+            val call = entry.audioClient().newCall(Request.Builder().url(resource.uri).build())
+
+            current = false
+            assertFalse(ScriptAudioResources.isRegistered(handle.uri))
+            assertEquals(SourceErrorCode.CANCELLED, assertThrows(SourceException::class.java) {
+                ScriptAudioResources.entry(handle.uri)
+            }.code)
+            assertEquals(SourceErrorCode.CANCELLED, assertThrows(SourceException::class.java) {
+                call.execute().close()
+            }.code)
+            assertTrue(ScriptAudioResources.isRegistered(native.uri))
+        } finally {
+            ScriptAudioResources.remove("compatibility-audio-fixture")
+            ScriptAudioResources.remove("native-audio-fixture")
+        }
+    }
+
+    @Test fun compatibilityTrackStoreRestoresOpaqueInputsAndKeepsLastCommittedRecord() {
+        val directory = java.nio.file.Files.createTempDirectory("compatibility-tracks").toFile()
+        try {
+            val trackId = "[\"007\",[\"edition\",\"live\"]]"
+            val track = com.google.gson.JsonObject().apply { addProperty("trackId", trackId) }
+            val input = json("""{"id":"007","edition":"live","opaque":{"streamId":"S/21"}}""")
+            val stored = CompatibilityTrackStore.Stored(trackId, track, input)
+            CompatibilityTrackStore(directory).put(listOf(stored)) {}
+            val reopened = CompatibilityTrackStore(directory)
+            assertEquals(stored, reopened.get(trackId))
+            assertNull(reopened.get("007"))
+
+            var checkpoints = 0
+            assertThrows(CancellationException::class.java) {
+                val replacement = stored.copy(media = json("""{"id":"007","edition":"live","opaque":null}"""))
+                reopened.put(listOf(replacement)) {
+                    if (++checkpoints == 3) throw CancellationException("Source revision changed")
+                }
+            }
+            assertEquals(stored, reopened.get(trackId))
+            assertEquals(1, directory.listFiles().orEmpty().size)
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun concurrentReadDeclarationsCannotIncludeWritesOrUndeclaredCapabilities() {
         val base = json("""{"id":"org.meilox.concurrent","name":"Fixture","author":"Tests","version":"1","apiVersion":2,
             "capabilities":["catalog.track","track.like","feature.invoke"],
@@ -623,6 +772,229 @@ class ScriptPluginPolicyTest {
             libraryResponseSummary(label, response, json("""{"reason":"private-body","apiCode":200}""")))
     }
 
+    @Test fun smsLoginDiagnosticsOnlySummarizeKnownStagesAndStatusCodes() {
+        val frame = json("""{"url":"https://sdk.reg.163.com/uns/sdk/login/mob/sms/v1/login?query=private-query","body":"private-request"}""")
+        val label = loginRequestLabel(frame)
+        assertEquals("urs-verify", label)
+        val response = json("""{"status":200,"body":"{\"result\":\"12022\",\"data\":\"private-body\"}","setCookies":["private-cookie"]}""")
+        assertEquals("urs-verify http=200 apiCode=12022", loginResponseSummary(label, response, null))
+        val unknown = loginRequestLabel(json("""{"url":"https://example.org/uns/sdk/login/mob/sms/v1/login"}"""))
+        assertEquals("other-route http=200 apiCode=-", loginResponseSummary(unknown, response, null))
+        val invalid = json("""{"apiCode":"private-value"}""")
+        assertEquals("urs-verify http=- apiCode=-", loginResponseSummary(label, null, invalid))
+    }
+
+    @Test fun phoneBindingDiagnosticsOnlyTraceTheBindingActionsAndKnownEndpoints() {
+        val plugin = BundledSourceProvisioner.NETEASE_ID
+        val submit = json("""{"feature":"security","action":"submitPhoneBindingCode","parameters":{"code":"042391"}}""")
+        assertEquals("submitPhoneBindingCode", phoneBindingTraceAction(plugin, "feature.invoke", submit))
+        assertEquals("beginPhoneBinding", phoneBindingTraceAction(plugin, "feature.invoke",
+            json("""{"feature":"security","action":"beginPhoneBinding"}""")))
+        assertEquals("sendPhoneBindingCode", phoneBindingTraceAction(plugin, "feature.invoke",
+            json("""{"feature":"security","action":"sendPhoneBindingCode"}""")))
+        assertEquals("confirmPhoneBinding", phoneBindingTraceAction(plugin, "feature.invoke",
+            json("""{"feature":"security","action":"confirmPhoneBinding"}""")))
+        assertNull(phoneBindingTraceAction(plugin, "feature.invoke",
+            json("""{"feature":"security","action":"summary"}""")))
+        assertNull(phoneBindingTraceAction(plugin, "feature.invoke",
+            json("""{"feature":"login","action":"submitPhoneBindingCode"}""")))
+        assertNull(phoneBindingTraceAction(plugin, "account.get", submit))
+        assertNull(phoneBindingTraceAction("org.example.source", "feature.invoke", submit))
+
+        val path = "/eapi/feedback/account/cellphone/replace"
+        fun frame(url: String, method: String = "POST") =
+            json("""{"url":"$url","method":"$method","body":"private-proof","headers":{"Cookie":"private-cookie"}}""")
+        val recognized = frame("https://interface3.music.163.com$path?ignored=private-query")
+        assertEquals("phone-replace", phoneBindingRequestLabel(recognized))
+        for ((suffix, label) in mapOf(
+            "/eapi/user/binding/cellphone" to "phone-status",
+            "/eapi/user/bindorunbind/safecheck" to "phone-safecheck",
+            "$path/check" to "phone-replace-check",
+            "/eapi/middle/captcha/sent/v1" to "phone-send",
+        )) {
+            assertEquals(label, phoneBindingRequestLabel(frame("https://interface3.music.163.com$suffix")))
+        }
+        assertEquals("other-route", phoneBindingRequestLabel(frame("https://interface3.music.163.com$path/check/private-path")))
+        assertEquals("other-route", phoneBindingRequestLabel(frame("https://interface3.music.163.com$path", "GET")))
+        assertEquals("other-route", phoneBindingRequestLabel(frame("https://example.org$path")))
+        assertEquals("other-route", phoneBindingRequestLabel(frame("http://interface3.music.163.com$path")))
+        assertEquals("other-route", phoneBindingRequestLabel(frame("https://interface3.music.163.com:8443$path")))
+    }
+
+    @Test fun phoneBindingCookiesFollowProviderPathAndSecureOrigin() {
+        val jar = NeteasePhoneBindingCookies()
+        val origin = "https://interface3.music.163.com"
+        val safecheck = "$origin/eapi/user/bindorunbind/safecheck".toHttpUrl()
+        val replaceCheck = "$origin/eapi/feedback/account/cellphone/replace/check".toHttpUrl()
+        val replace = "$origin/eapi/feedback/account/cellphone/replace"
+        val send = "$origin/eapi/middle/captcha/sent/v1"
+
+        assertEquals(2, jar.save(safecheck, headersOf(
+            "Set-Cookie", "flow_check=fixture-a; Path=/eapi; Secure; HttpOnly",
+            "Set-Cookie", "flow_device=fixture-b; Domain=.music.163.com; Path=/eapi; Secure",
+        )))
+        assertEquals(1, jar.save(replaceCheck, headersOf(
+            "Set-Cookie", "flow_replace=fixture-c; Path=/eapi/feedback/account/cellphone/replace; Secure",
+        )))
+
+        val (sendRequest, sendCount) = jar.attach(phoneBindingPost(send))
+        assertEquals(2, sendCount)
+        assertEquals(setOf("flow_check=fixture-a", "flow_device=fixture-b"),
+            sendRequest.header("Cookie").orEmpty().split("; ").toSet())
+
+        val (replaceRequest, replaceCount) = jar.attach(phoneBindingPost("$replace?ignored=value"))
+        assertEquals(3, replaceCount)
+        assertEquals(setOf("flow_check=fixture-a", "flow_device=fixture-b", "flow_replace=fixture-c"),
+            replaceRequest.header("Cookie").orEmpty().split("; ").toSet())
+
+        val excluded = listOf(
+            phoneBindingPost("http://interface3.music.163.com/eapi/feedback/account/cellphone/replace"),
+            phoneBindingPost("https://interface.music.163.com/eapi/feedback/account/cellphone/replace"),
+            phoneBindingPost("https://interface3.music.163.com:8443/eapi/feedback/account/cellphone/replace"),
+            phoneBindingPost("$replace/extra"),
+            phoneBindingPost("$origin/eapi/song/detail"),
+            phoneBindingPost(replace).newBuilder().get().build(),
+        )
+        for (request in excluded) {
+            val (outgoing, count) = jar.attach(request)
+            assertEquals(request.url.toString(), 0, count)
+            assertNull(outgoing.header("Cookie"))
+        }
+    }
+
+    @Test fun phoneBindingCookiesRespectExpirationAndCannotOverrideRequestOrAccountCookies() {
+        val jar = NeteasePhoneBindingCookies()
+        val origin = "https://interface3.music.163.com"
+        val safecheck = "$origin/eapi/user/bindorunbind/safecheck".toHttpUrl()
+        val replace = "$origin/eapi/feedback/account/cellphone/replace"
+
+        jar.save(safecheck, headersOf(
+            "Set-Cookie", "flow_collision=server-value; Path=/eapi; Secure",
+            "Set-Cookie", "flow_deleted=initial-value; Path=/eapi; Secure",
+            "Set-Cookie", "flow_keep=fixture; Path=/eapi; Secure",
+            "Set-Cookie", "flow_wrong_domain=fixture; Domain=example.org; Path=/eapi; Secure",
+            "Set-Cookie", "flow_expired=fixture; Expires=Tue, 01 Jan 1980 00:00:00 GMT; Path=/eapi; Secure",
+            "Set-Cookie", "MUSIC_U=server-session; Path=/eapi; Secure",
+            "Set-Cookie", "MUSIC_A=server-anonymous-session; Path=/eapi; Secure",
+            "Set-Cookie", "__csrf=server-csrf; Path=/eapi; Secure",
+        ))
+        val (beforeDeletion, beforeCount) = jar.attach(phoneBindingPost(replace))
+        assertEquals(3, beforeCount)
+        assertEquals(setOf("flow_collision=server-value", "flow_deleted=initial-value", "flow_keep=fixture"),
+            beforeDeletion.header("Cookie").orEmpty().split("; ").toSet())
+
+        jar.save(safecheck, headersOf("Set-Cookie", "flow_deleted=; Max-Age=0; Path=/eapi; Secure"))
+
+        val original = "MUSIC_U=account-session; __csrf=account-csrf; flow_collision=request-value"
+        val request = phoneBindingPost(replace).newBuilder().header("Cookie", original).build()
+        val (outgoing, count) = jar.attach(request)
+        assertEquals(1, count)
+        assertEquals("$original; flow_keep=fixture", outgoing.header("Cookie"))
+        assertEquals(original, request.header("Cookie"))
+    }
+
+    @Test fun phoneBindingCookiesAreScopedToTheJarAndClosedPermanently() {
+        val jar = NeteasePhoneBindingCookies()
+        val origin = "https://interface3.music.163.com"
+        val replaceCheck = "$origin/eapi/feedback/account/cellphone/replace/check".toHttpUrl()
+        val request = phoneBindingPost("$origin/eapi/feedback/account/cellphone/replace")
+        val fixture = headersOf("Set-Cookie", "flow_replace=fixture; Path=/eapi; Secure")
+        assertEquals(1, jar.save(replaceCheck, fixture))
+        assertEquals(1, jar.attach(request).second)
+        assertNull(NeteasePhoneBindingCookies().attach(request).first.header("Cookie"))
+
+        jar.close()
+        assertEquals(0, jar.attach(request).second)
+        assertNull(jar.attach(request).first.header("Cookie"))
+        assertEquals(0, jar.save(replaceCheck, fixture))
+        assertNull(jar.attach(request).first.header("Cookie"))
+
+        val freshJar = NeteasePhoneBindingCookies()
+        val wrongOriginsAndRoutes = listOf(
+            "http://interface3.music.163.com/eapi/feedback/account/cellphone/replace/check",
+            "https://interface.music.163.com/eapi/feedback/account/cellphone/replace/check",
+            "https://interface3.music.163.com:8443/eapi/feedback/account/cellphone/replace/check",
+            "$origin/eapi/song/detail",
+        )
+        for (url in wrongOriginsAndRoutes) {
+            assertEquals(url, 0, freshJar.save(url.toHttpUrl(), fixture))
+        }
+        assertEquals(0, freshJar.attach(request).second)
+    }
+
+    private fun phoneBindingPost(url: String): Request = Request.Builder()
+        .url(url)
+        .post("".toRequestBody())
+        .build()
+
+    @Test fun phoneBindingDiagnosticsOnlySummarizeAllowlistedResponseMetadata() {
+        fun response(body: String, cookies: String = "[]") = json("""{"status":200,"setCookies":$cookies}""").apply {
+            addProperty("body", body)
+        }
+        val label = "phone-replace"
+        val details = response("""
+            {"code":200,"message":"private-message","data":{"replaceResult":false,"phoneCheckResult":{"exist":-1},
+            "phone":"12345678901","countryCode":86,"flowId":"private-identifier","proof":"private-proof"}}
+        """.trimIndent(), """[
+            "NMTID=private-token; Secure", "unknown-name=private-value", "NMCID=first", "NMCID=duplicate",
+            "unknown=MUSIC_A=private-value", "NMDI; Path=/invalid", "MUSIC_U=private-session", "__csrf=private-csrf"
+        ]""")
+        assertEquals(
+            "phone-replace requestStage=new http=200 apiCode=200 setCookies=8 cookieNames=[NMCID,NMTID,MUSIC_U,__csrf] " +
+                "replaceResult=boolean phoneCheckResult.exist=number",
+            phoneBindingResponseSummary(label, details, "new"),
+        )
+        assertEquals(
+            "phone-replace http=200 apiCode=- setCookies=0 cookieNames=[] replaceResult=object phoneCheckResult.exist=string",
+            phoneBindingResponseSummary(label, response(
+                """{"code":"042391","replaceResult":{"value":"private-secret"},"phoneCheckResult":{"exist":"12345678901"}}"""
+            )),
+        )
+        assertEquals(
+            "phone-replace http=200 apiCode=- setCookies=0 cookieNames=[] replaceResult=null phoneCheckResult.exist=missing",
+            phoneBindingResponseSummary(label, response("""{"code":12345678901,"data":{"replaceResult":null}}""")),
+        )
+        assertEquals("phone-replace http=200 apiCode=- setCookies=0 cookieNames=[]",
+            phoneBindingResponseSummary(label, response("<html>private"), "private-stage"))
+        assertEquals("phone-replace requestStage=old http=- apiCode=- setCookies=- cookieNames=[]",
+            phoneBindingResponseSummary(label, null, "old"))
+        assertEquals("phone-send requestStage=old http=200 apiCode=200 setCookies=8 cookieNames=[NMCID,NMTID,MUSIC_U,__csrf]",
+            phoneBindingResponseSummary("phone-send", details, "old"))
+        assertEquals(
+            "phone-replace requestStage=new http=200 apiCode=200 setCookies=8 cookieNames=[NMCID,NMTID,MUSIC_U,__csrf] " +
+                "flowCookiesSent=3 flowCookiesSaved=0 replaceResult=boolean phoneCheckResult.exist=number",
+            phoneBindingResponseSummary(label, details.deepCopy().apply {
+                addProperty("flowCookiesSent", 3)
+                addProperty("flowCookiesSaved", 0)
+            }, "new"),
+        )
+        assertEquals(
+            "phone-send http=200 apiCode=200 setCookies=0 cookieNames=[]",
+            phoneBindingResponseSummary("phone-send", response("""{"code":200}""").apply {
+                addProperty("flowCookiesSent", "12345678901")
+                addProperty("flowCookiesSaved", "private-value")
+            }),
+        )
+        assertEquals("other-route", phoneBindingResponseSummary("other-route", details))
+        assertEquals("no-request", phoneBindingResponseSummary("no-request", details))
+    }
+
+    @Test fun phoneBindingDiagnosticsOnlySummarizeKnownRequestAndResultStages() {
+        fun requestState(stage: String) = json("""{"phoneBindingFlow":{"stage":"$stage","owner":"private-owner","id":"private-id"}}""")
+        assertEquals("old", phoneBindingRequestStage("phone-send", requestState("old")))
+        assertEquals("new", phoneBindingRequestStage("phone-replace", requestState("new")))
+        assertEquals("confirm", phoneBindingRequestStage("phone-replace", requestState("confirm")))
+        assertNull(phoneBindingRequestStage("phone-safecheck", requestState("old")))
+        assertNull(phoneBindingRequestStage("phone-replace", requestState("private-stage")))
+        assertEquals("old-missing-verification",
+            phoneBindingResultStage(json("""{"stage":"old","reason":"missingVerification","message":"private-message"}""")))
+        assertEquals("old-sent", phoneBindingResultStage(json("""{"stage":"old","status":"sent"}""")))
+        assertEquals("complete", phoneBindingResultStage(json("""{"stage":"complete","message":"private-message"}""")))
+        assertEquals("rejected", phoneBindingResultStage(json("""{"stage":"rejected","message":"private-message"}""")))
+        assertEquals("continue", phoneBindingResultStage(json("""{"hostEffect":{"type":"private-proof"}}""")))
+        assertNull(phoneBindingResultStage(json("""{"stage":"private-stage","status":"private-status"}""")))
+    }
+
     @Test fun queuedScriptOperationsHaveBoundedAdmissionAndNeverRunAfterCancellation() = runTest {
         val operations = Mutex()
         var expiredStarted = false
@@ -1054,20 +1426,131 @@ class ScriptPluginPolicyTest {
     private val minimal = """{"id":"example.source","name":"Example","author":"Author","version":"1",
         "apiVersion":1,"capabilities":["catalog.search","playback.resolve"]}"""
 
+    @Test fun migratedSessionKeepsTheCurrentAccountAcrossConfigurationChanges() {
+        val source = BundledSourceProvisioner
+        val config = mapOf("deviceId" to "old-device")
+        val changed = mapOf("deviceId" to "new-device")
+        val oldConfig = config + mapOf("cookie" to "MUSIC_U=before; MUSIC_A=old", "csrf" to "old-csrf",
+            "refreshToken" to "old-refresh", "sessionType" to "mobile")
+        val device = mapOf("deviceRegisteredModel" to "test")
+        val unbound = source.migrateStoredSession(oldConfig, device)
+        assertEquals(oldConfig["cookie"], unbound["cookie"])
+        assertEquals("mobile", unbound["sessionType"])
+        assertFalse("credentialOwner" in unbound)
+        for (token in listOf("before", "after")) {
+            val mixed = device + mapOf("cookie" to "MUSIC_U=$token; MUSIC_A=old; __csrf=old", "musicA" to "old",
+                "csrf" to "old", "refreshToken" to "old-refresh", "userId" to "9", "credentialAccountId" to "9",
+                "ncblSessions" to "stale history", "pending:login" to "stale login")
+            val recovered = source.migrateStoredSession(oldConfig, mixed)
+            assertEquals(mixed["cookie"], recovered["cookie"])
+            assertFalse("credentialOwner" in recovered)
+            assertEquals("retired", source.migrateStoredSession(oldConfig, mixed + ("credentialOwner" to "retired"))["credentialOwner"])
+            if (token != "before") assertEquals(mixed, recovered)
+        }
+
+        val verified = device + mapOf("cookie" to "MUSIC_U=after; MUSIC_A=current", "credentialOwner" to "after",
+            "credentialAccountId" to "11", "refreshToken" to "current-refresh", "sessionType" to "mobile")
+        assertEquals(verified, source.migrateStoredSession(oldConfig, verified))
+        assertEquals(verified, source.configuredSession(config, verified, changed))
+        assertTrue(source.webCredentialsChanged(emptyMap(), verified))
+        assertFalse(source.webCredentialsChanged(verified, verified))
+        assertTrue(source.webCredentialsChanged(verified, verified + ("credentialAccountId" to "12")))
+        val header = "MUSIC_A=manual-anonymous; MUSIC_U=manual==; __csrf=manual-csrf"
+        val manual = source.configuredSession(config, verified, changed + ("cookie" to header))
+        assertEquals(mapOf("cookie" to header, "credentialOwner" to "manual=="), manual)
+        assertEquals(manual, source.migrateStoredSession(oldConfig, manual))
+        assertEquals(manual, source.configuredSession(config, manual, changed))
+
+        val signedOut = source.configuredSession(config, manual, changed + ("cookie" to ""))
+        assertEquals(mapOf("cookie" to ""), signedOut)
+        assertEquals(signedOut, source.migrateStoredSession(oldConfig, signedOut))
+        assertEquals(signedOut, source.configuredSession(config, signedOut, changed))
+    }
+
+    @Test fun cloudLyricsUseOnlyTheVerifiedAccountToken() {
+        val verified = mapOf("cookie" to "MUSIC_A=guest; MUSIC_U=token==; __csrf=csrf", "credentialOwner" to "token==",
+            "credentialAccountId" to "7", "userId" to "old")
+        val source = BundledSourceProvisioner
+        assertEquals("token==", source.verifiedAccountToken(verified, "7"))
+        assertEquals("token==", source.verifiedAccountToken(verified + ("cookie" to "token=="), "7"))
+        assertNull(source.verifiedAccountToken(verified, "old"))
+        assertNull(source.verifiedAccountToken(verified - "credentialAccountId", "7"))
+        assertNull(source.verifiedAccountToken(verified + ("credentialOwner" to ""), "7"))
+        assertNull(source.verifiedAccountToken(verified + ("cookie" to "MUSIC_U=new"), "7"))
+        assertFalse(source.verifiedAccountChanged(verified - "credentialAccountId", verified))
+        assertFalse(source.verifiedAccountChanged(verified, verified))
+        assertTrue(source.verifiedAccountChanged(verified, verified + ("credentialAccountId" to "8")))
+        assertTrue(source.verifiedAccountChanged(verified, verified - "credentialAccountId"))
+    }
+
+    @Test fun restoredBundledWebAccountKeepsItsRevisionOnFirstVerification() {
+        val manifest = PluginManifest.parse(minimal).copy(sessionKeys = setOf("cookie", "sessionType"),
+            sessionCookieNames = mapOf("cookie" to setOf("MUSIC_U")))
+        val legacy = mapOf("cookie" to "fixture==")
+        val verified = mapOf("cookie" to "MUSIC_U=fixture==", "credentialOwner" to "fixture==",
+            "credentialAccountId" to "7", "sessionType" to "Web")
+        fun revision(storage: Map<String, String>, bundled: Boolean = true) =
+            manifest.sessionFingerprint(storage, emptyMap(), "0.1.22", bundled)
+        assertNotNull(revision(legacy))
+        assertEquals(revision(legacy), revision(verified))
+        assertEquals(revision(verified), revision(verified + ("sessionType" to "web")))
+        assertEquals(revision(verified + ("sessionType" to "mobile")), revision(verified + ("sessionType" to "Mobile")))
+        assertNotEquals(revision(verified), revision(verified + ("sessionType" to "mobile")))
+        assertNotEquals(revision(verified), revision(verified + ("cookie" to "MUSIC_U=other")))
+        assertNotEquals(revision(legacy, false), revision(verified, false))
+    }
+
+    @Test fun privateLyricRequestsNeverFollowRedirects() = runTest {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, String?>>()
+        server.createContext("/") { exchange ->
+            requests.add(exchange.requestURI.path to exchange.requestHeaders.getFirst("Cookie"))
+            exchange.responseHeaders.add("Location", "/redirected")
+            exchange.sendResponseHeaders(if (exchange.requestURI.path == "/redirected") 204 else 302, -1)
+            exchange.close()
+        }
+        server.start()
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            chain.proceed(chain.request().newBuilder().url("http://127.0.0.1:${server.address.port}/lyric").build())
+        }.build()
+        try {
+            val policy = ScriptNetworkPolicy(listOf("interface.music.163.com"))
+            ScriptNetworkPolicy::class.java.getDeclaredField("client").apply { isAccessible = true }.set(policy, client)
+            assertNull(NeteaseCloudLyricClient(policy).fetch("1", "7", "fixture") {})
+            assertEquals(listOf("/lyric" to "MUSIC_U=fixture"), requests.toList())
+        } finally {
+            server.stop(0)
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+    }
+
     @Test fun trustedBundleMigrationPreservesLegacyMobileIdentityAndFallbackPosition() {
         val values = androidx.datastore.preferences.core.mutablePreferencesOf(
             com.ljyh.mei.constants.CookieKey to "fixture-token==",
             com.ljyh.mei.constants.NeteaseMusicAKey to "fixture-anonymous",
             com.ljyh.mei.constants.NeteaseCsrfKey to "fixture-csrf",
             com.ljyh.mei.constants.NeteaseUrsAppIdKey to "fixture-urs",
+            com.ljyh.mei.constants.NeteaseRefreshTokenKey to "fixture-refresh",
             com.ljyh.mei.constants.DeviceIdKey to "fixture-device",
             com.ljyh.mei.constants.UserIdKey to "1234",
         )
-        val migrated = BundledSourceProvisioner.legacyConfiguration(values)
-        assertEquals("mobile", migrated["sessionType"])
+        val source = BundledSourceProvisioner
+        val inferred = source.legacyStorage(values)
+        assertEquals("mobile", inferred["sessionType"])
+        assertFalse("credentialOwner" in inferred)
+        values[com.ljyh.mei.constants.NeteaseSessionTypeKey] = "Mobile"
+        val migrated = source.legacyStorage(values)
+        assertEquals("fixture-token==", migrated["credentialOwner"])
+        assertEquals("fixture-refresh", migrated["refreshToken"])
         assertEquals("MUSIC_U=fixture-token==; MUSIC_A=fixture-anonymous; __csrf=fixture-csrf", migrated["cookie"])
-        assertEquals("fixture-device", migrated["deviceId"])
+        assertEquals(mapOf("deviceId" to "fixture-device"), source.legacyConfiguration(values))
         assertEquals("1234", migrated["userId"])
+        values[com.ljyh.mei.constants.NeteaseSessionTypeKey] = "Web"
+        assertFalse("credentialOwner" in source.legacyStorage(values))
+        values[com.ljyh.mei.constants.NeteaseSessionTypeKey] = "Mobile"
+        values.remove(com.ljyh.mei.constants.CookieKey)
+        assertFalse("credentialOwner" in source.legacyStorage(values))
         assertEquals(listOf("qq", "script:org.meilox.source.netease:default", "local", "missing"),
             BundledSourceProvisioner.legacyOrder(listOf("qq", "netease", "local", "missing")))
         val asset = java.io.File("src/main/assets/music-sources/netease.meisource").readBytes()
@@ -1090,6 +1573,25 @@ class ScriptPluginPolicyTest {
             java.io.File(directory, "index.js").appendText("updated separately")
             assertFalse(BundledSourceProvisioner.ownsBundledInstallation(directory, provenance))
         } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun bundledSessionUsesStoredTypeAndHonorsExplicitLogout() {
+        val configuration = mapOf("cookie" to "MUSIC_U=fixture==; __csrf=fixture", "sessionType" to "web")
+        fun kind(storage: Map<String, String>) = BundledSourceProvisioner.sessionState(configuration, storage).kind
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.Web, kind(emptyMap()))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.Mobile, kind(mapOf("sessionType" to "Mobile")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.None, kind(mapOf("cookie" to "")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.None, kind(mapOf("cookie" to "MUSIC_A=fixture")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.None, kind(mapOf("cookie" to "URS_APPID=fixture")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.None, kind(mapOf("cookie" to "unknown=fixture")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.Web, kind(mapOf("cookie" to "padded==")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.Web,
+            kind(mapOf("cookie" to "token=with-padding==", "credentialOwner" to "token=with-padding==")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.None, kind(mapOf("cookie" to "unknown=fixture", "credentialOwner" to "")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.None, kind(mapOf("cookie" to "MUSIC_U=\nfixture")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.None, kind(mapOf("cookie" to "   ")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.None, kind(mapOf("cookie" to ";junk")))
+        assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.Web, kind(mapOf("cookie" to "legacy-bare-token==")))
     }
 
     @Test fun interruptedBundledSwapsRecoverProvenanceWithoutOverwritingExternalPackages() {
@@ -1128,6 +1630,7 @@ class ScriptPluginPolicyTest {
         assertTrue(manifest.supported)
         assertTrue(PluginManifest.parse(minimal.replace("\"apiVersion\":1", "\"apiVersion\":2")).supported)
         assertFalse(PluginManifest.parse(minimal.replace("\"apiVersion\":1", "\"apiVersion\":3")).supported)
+        rejects { PluginManifest.parse(minimal.dropLast(1) + ",\"compatibilityUpdateId\":\"compat.lx.${"a".repeat(40)}\"}") }
     }
 
     @Test fun batchCatalogIsAnOptionalV2SupplementToSingleTrackLookup() {
@@ -1194,6 +1697,9 @@ class ScriptPluginPolicyTest {
         assertEquals(listOf("https://images.example/cover"), checked)
         val playlist = parser.playlist(json("""{"playlistId":"chart:26","title":"Chart","trackCount":100,"editableActions":["update"]}"""))
         assertEquals(PlaylistRef("example.source", "chart:26"), playlist.ref)
+        assertFalse(playlist.supportsComments)
+        assertTrue(parser.playlist(json("""{"playlistId":"p","title":"P","supportsComments":true}""")).supportsComments)
+        assertTrue(parser.album(json("""{"albumId":"a","title":"A","supportsComments":true}""")).supportsComments)
         assertEquals(setOf(PlaylistEditAction.UPDATE), playlist.editableActions)
         assertNull(playlist.playCount)
         assertNull(playlist.subtitle)
@@ -1323,6 +1829,21 @@ class ScriptPluginPolicyTest {
         assertNotEquals(first.sessionRevision, next.sessionRevision)
     }
 
+    @Test fun membershipIsOptionalAndItsIconUsesSourceArtworkResolution() = runTest {
+        val parser = ScriptContentParser("example.source", 2, emptySet()) { "checked:$it" }
+        val instance = ProviderInstanceId("script:example.source:default")
+        val value = json("""{"accountId":"one","displayName":"User"}""")
+        val plain = parser.account(value, instance, "1")
+        assertNull(plain.membership)
+        value.add("membership", json("""{"label":"VIP","iconUrl":"https://images.example/vip.png"}"""))
+        val member = parser.account(value, instance, "1")
+        assertEquals("VIP", member.membership?.label)
+        assertEquals("checked:https://images.example/vip.png", member.membership?.iconUrl)
+        assertEquals(plain.sessionRevision, member.sessionRevision)
+        value.add("membership", json("""{"label":" ","iconUrl":"https://images.example/vip.png"}"""))
+        assertNull(parser.account(value, instance, "1").membership)
+    }
+
     private fun json(value: String) = JsonParser.parseString(value).asJsonObject
 
     @Test
@@ -1351,7 +1872,10 @@ class ScriptPluginPolicyTest {
         ).forEach { value -> rejects { policy.validateUrl(value) } }
         rejects { policy.validateHeaders(mapOf("Host" to "localhost")) }
         rejects { policy.validateHeaders(mapOf("Authorization" to "Bearer abc\r\nInjected: yes")) }
+        rejects { policy.validateHeaders(mapOf("X-Audio" to "control\u007f")) }
+        rejects { policy.validateHeaders(mapOf("X-Audio" to "non-ASCII \u00e9")) }
         policy.validateHeaders(mapOf("Authorization" to "Bearer plugin-owned-secret"))
+        policy.validateHeaders(mapOf("X-Audio" to "value\tvalue"))
         assertTrue(policy.client.followRedirects)
         assertTrue(policy.client.followSslRedirects)
     }

@@ -1,6 +1,7 @@
 package com.ljyh.mei.ui.screen.source
 
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.net.http.SslError
@@ -32,7 +33,6 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -56,13 +56,15 @@ import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import com.google.gson.JsonObject
 import com.ljyh.mei.R
+import com.ljyh.mei.source.api.ProviderIds
 import com.ljyh.mei.source.api.SourceErrorCode
 import com.ljyh.mei.source.platform.SourceWebEffects
 import com.ljyh.mei.source.platform.SourceWebPromptBridge
 import com.ljyh.mei.source.platform.SourceWebRequest
 import com.ljyh.mei.source.platform.SourceWebTransport
 import com.ljyh.mei.source.platform.createSourceWebProfile
-import com.ljyh.mei.source.platform.clearSourceWebProfile
+import com.ljyh.mei.source.platform.flushSourceWebProfile
+import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
 import com.ljyh.mei.ui.navigation.meiloxHeaderAction
 import io.github.neoruaa.glasmio.core.LocalGlassColors
@@ -70,7 +72,6 @@ import io.github.neoruaa.glasmio.core.swipeBackExcluded
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.scaffold.GlasmioHeaderCollapseDefaults
 import io.github.neoruaa.glasmio.ui.GlasmioButton
-import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -90,11 +91,8 @@ private fun SourceWebPage(page: SourceWebRequest, modifier: Modifier) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val dark = LocalGlassColors.current.isDark
-    val profileName = remember(page) {
-        val identity = "${page.scope.providerId}\n${page.scope.instanceId.value}"
-        "meilox-source-session-" + MessageDigest.getInstance("SHA-256")
-            .digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
-    }
+    val neteaseAccountPage = page.scope.providerId == ProviderIds.NETEASE &&
+        page.scope.feature == "web" && page.scope.action == "openPage"
     var title by remember(page) { mutableStateOf(page.recipe.title) }
     var webView by remember(page) { mutableStateOf<WebView?>(null) }
     var transport by remember(page) { mutableStateOf<SourceWebTransport?>(null) }
@@ -140,7 +138,7 @@ private fun SourceWebPage(page: SourceWebRequest, modifier: Modifier) {
             coroutineScope.launch {
                 try {
                     val cookies = transport?.selectedCookies() ?: JsonObject()
-                    if (page.recipe.auth && (cookies.getAsJsonObject("cookies")?.size() ?: 0) == 0) {
+                    if (!page.recipe.acceptsCookieResult(cookies)) {
                         pageError = true
                         finishing = false
                     } else page.finish(cookies)
@@ -178,8 +176,15 @@ private fun SourceWebPage(page: SourceWebRequest, modifier: Modifier) {
                     WebView(viewContext).apply {
                         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                         setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                        val profile = createSourceWebProfile(profileName)
-                        WebViewCompat.setProfile(this, profileName)
+                        val profile = try {
+                            createSourceWebProfile(context, page.profileName, page.browserProfileName).also {
+                                WebViewCompat.setProfile(this, page.browserProfileName)
+                            }
+                        } catch (_: Exception) {
+                            destroy()
+                            page.fail(SourceErrorCode.UNAVAILABLE)
+                            return@apply
+                        }
                         profile.serviceWorkerController.serviceWorkerWebSettings.apply {
                             blockNetworkLoads = false
                             allowFileAccess = false
@@ -190,6 +195,7 @@ private fun SourceWebPage(page: SourceWebRequest, modifier: Modifier) {
                         val promptScope = CoroutineScope(coroutineScope.coroutineContext + SupervisorJob(coroutineScope.coroutineContext[Job]))
                         transport = network
                         settings.apply {
+                            page.recipe.userAgentSuffix?.let { userAgentString = "$userAgentString $it" }
                             javaScriptEnabled = true
                             domStorageEnabled = true
                             blockNetworkLoads = false
@@ -237,10 +243,28 @@ private fun SourceWebPage(page: SourceWebRequest, modifier: Modifier) {
                         bridge = prompts
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                return !page.isActive
+                                return handleNavigation(request.url)
                             }
                             @Deprecated("Required for WebView implementations using the legacy callback")
-                            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = !page.isActive
+                            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                                handleNavigation(Uri.parse(url))
+
+                            private fun handleNavigation(url: Uri): Boolean {
+                                if (!page.isActive) return true
+                                if (neteaseAccountPage && url.scheme == "orpheus") {
+                                    if (url.host == "openurl") {
+                                        val target = url.getQueryParameter("url")
+                                        val checked = target?.let { runCatching { page.recipe.checkedPageUrl(it) }.getOrNull() }
+                                        if (checked != null) coroutineScope.launch { open(checked, false) }
+                                    } else if (page.recipe.navigation(url.toString(), page.owner) != null &&
+                                        lastGesture > 0 && SystemClock.elapsedRealtime() - lastGesture in 0..1500
+                                    ) {
+                                        coroutineScope.launch { open(url.toString(), true) }
+                                    }
+                                    return true
+                                }
+                                return false
+                            }
                             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                                 pageError = false
                                 canGoBack = view.canGoBack()
@@ -300,14 +324,14 @@ private fun SourceWebPage(page: SourceWebRequest, modifier: Modifier) {
                             view.stopLoading()
                             view.webChromeClient = null
                             view.destroy()
-                            clearSourceWebProfile(profile)
+                            if (page.browserProfileName == page.profileName) flushSourceWebProfile(profile)
                         }
                     }
                 },
                 modifier = Modifier.fillMaxSize().swipeBackExcluded(canGoBack || canPanHorizontally),
                 onRelease = { page.dispose() },
             )
-            if (!initialized || progress in 1..99) CircularProgressIndicator(Modifier.align(Alignment.TopCenter))
+            if (!initialized || progress in 1..99) MeiloXProgressIndicator(Modifier.align(Alignment.TopCenter))
             if (pageError) Column(Modifier.align(Alignment.Center).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 GlasmioButton(onClick = { pageError = false; webView?.reload() }) { Text(stringResource(R.string.retry)) }
             }
@@ -321,7 +345,11 @@ private fun SourceWebPage(page: SourceWebRequest, modifier: Modifier) {
             network.installCookies()
             page.scope.ensureCurrent()
             initialized = true
-            view.loadUrl(page.recipe.url)
+            if (neteaseAccountPage) {
+                view.loadUrl(page.recipe.url, mapOf("X-Requested-With" to "com.netease.cloudmusic"))
+            } else {
+                view.loadUrl(page.recipe.url)
+            }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { page.fail(SourceErrorCode.PLUGIN) }
     }

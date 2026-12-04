@@ -193,6 +193,7 @@ class PlayerConnection(
     fun setPrivateFmScene(scene: PrivateFmScene) = selectPrivateFmMode(PrivateFmMode.SCENE, scene)
 
     private fun selectPrivateFmMode(mode: PrivateFmMode, scene: PrivateFmScene?) {
+        if (!service.queueManager.privateFmModesAvailable.value) return
         service.queueManager.setPrivateFmMode(mode, scene)
         scope.launch { context.dataStore.edit {
             it[PrivateFmModeKey] = mode.storageKey
@@ -313,16 +314,7 @@ class PlayerConnection(
     fun seekToPrevious() {
         scope.launch {
             // Await a cold preference cache without blocking input or animation frames.
-            val alwaysPrevious = previousPlayback.filterNotNull().first()
-            if (alwaysPrevious) {
-                if (player.hasPreviousMediaItem()) {
-                    player.seekToPreviousMediaItem()
-                } else {
-                    player.seekTo(0)
-                }
-            } else {
-                player.seekToPrevious()
-            }
+            player.seekToPreviousTrack(previousPlayback.filterNotNull().first())
             if (!player.playWhenReady) player.playWhenReady = true
         }
     }

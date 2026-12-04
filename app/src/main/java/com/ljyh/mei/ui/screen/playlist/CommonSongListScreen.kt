@@ -1,5 +1,6 @@
 package com.ljyh.mei.ui.screen.playlist
 
+import com.ljyh.mei.ui.component.item.TrackMenuAnchorState
 import com.ljyh.mei.ui.component.item.trackPressViewport
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -56,9 +57,12 @@ import com.ljyh.mei.ui.component.shimmer.ShimmerHost
 import com.ljyh.mei.ui.component.utils.rememberDeviceInfo
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.local.LocalPlayerConnection
+import com.ljyh.mei.ui.navigation.MeiloXDetailTitlePosition
+import com.ljyh.mei.ui.navigation.MeiloXVerticalScrollBar
 import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
 import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
 import com.ljyh.mei.ui.navigation.meiloxHeaderAction
+import com.ljyh.mei.ui.navigation.rememberMeiloXDetailTitleProgress
 import com.ljyh.mei.ui.screen.playlist.component.PlaylistHeader
 import com.ljyh.mei.ui.screen.playlist.component.TrackItemShimmer
 import com.ljyh.mei.ui.screen.playlist.component.playlistTrackItems
@@ -69,7 +73,6 @@ import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.core.LocalGroupedListBackgroundAlpha
 import io.github.neoruaa.glasmio.core.SheetGroupedListBackgroundAlpha
 import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
-import io.github.neoruaa.glasmio.glass.GlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.glass.rememberGlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -130,6 +133,7 @@ fun SongListDetailScreen(
     isPlaylistSearchActive: Boolean = false,
     onPlaylistSearchQueryChange: ((String) -> Unit)? = null,
     onPlaylistSearchActiveChange: (Boolean) -> Unit = {},
+    detailSearchLabel: String? = null,
     onShufflePlay: () -> Unit = onPlayAll,
     detailMenu: List<io.github.neoruaa.glasmio.ui.GlasmioCascadingMenuItem>? = null,
     selectionMode: Boolean = false,
@@ -155,7 +159,7 @@ fun SongListDetailScreen(
     onTrackMore: (MediaMetadata, Rect) -> Unit,
     overlayContent: @Composable BoxScope.() -> Unit = {},
     artwork: DetailArtworkViewModel = hiltViewModel(),
-    trackMenuAnchorState: GlasmioMenuAnchorState? = null,
+    trackMenuAnchorState: TrackMenuAnchorState? = null,
 ) {
     val playerConnection = LocalPlayerConnection.current
     val currentTrackId = playerConnection?.mediaMetadata?.collectAsState()?.value?.mediaId
@@ -164,6 +168,7 @@ fun SongListDetailScreen(
     val detailMenuAnchor = rememberGlasmioMenuAnchorState()
     val device = rememberDeviceInfo()
     val adaptiveLandscape = device.isLandscape && landscapeLayout != SongListLandscapeLayout.Stacked
+    val horizontalHeader = adaptiveLandscape && landscapeLayout == SongListLandscapeLayout.AlbumHeader
     val bottomPadding =
         LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
     val playlistTrackTableHeader by rememberPreference(PlaylistTrackTableHeaderKey, false)
@@ -174,7 +179,7 @@ fun SongListDetailScreen(
             onQueryChange = { onQueryChange(it.text) },
             onSearch = {},
             onDismiss = { onPlaylistSearchActiveChange(false) },
-            placeholder = "搜索歌名、歌手或专辑",
+            placeholder = detailSearchLabel ?: "搜索歌名、歌手或专辑",
             cancelLabel = "关闭搜索",
         )
     }
@@ -208,11 +213,12 @@ fun SongListDetailScreen(
 
     CompositionLocalProvider(LocalGroupedListBackgroundAlpha provides listBackgroundAlpha) {
         Box(Modifier.fillMaxSize()) {
-            val hero: @Composable () -> Unit = {
+            val hero: @Composable (Modifier) -> Unit = { titleModifier ->
                 val headerContent: @Composable () -> Unit = {
                     PlaylistHeader(
                         modifier = Modifier.padding(horizontal = if (!device.isLandscape && usePlaylistTrackStyle) 4.dp else 0.dp),
                         title = uiData.title,
+                        titleModifier = titleModifier,
                         copyTitle = copyTitle,
                         metadata = headerMetadata,
                         cover = uiData.cover,
@@ -231,12 +237,11 @@ fun SongListDetailScreen(
                         showSubscriptionAction = showHeaderAction,
                         onSubscribed = { onHeaderAction() },
                         detailAction = useCoverBackground,
-                        horizontal =
-                            adaptiveLandscape &&
-                                landscapeLayout == SongListLandscapeLayout.AlbumHeader,
+                        horizontal = horizontalHeader,
                         isLoading = isLoading,
                         allowActionScroll = adaptiveLandscape,
-                        topPadding = if (adaptiveLandscape && landscapeLayout == SongListLandscapeLayout.Split) 0.dp else 16.dp,
+                        topPadding = if (!device.isLandscape) 12.dp else if (adaptiveLandscape && landscapeLayout == SongListLandscapeLayout.Split) 0.dp else 16.dp,
+                        portrait = !device.isLandscape,
                         playlistPortrait = usePlaylistPortraitHeader && !device.isLandscape,
                     )
                 }
@@ -258,9 +263,10 @@ fun SongListDetailScreen(
                 backgroundBrush = coverBackground.brush.takeIf { useCoverBackground },
                 bottomPadding = if (selectionMode) 84.dp else bottomPadding,
                 horizontalContentPadding =
-                    if (adaptiveLandscape && landscapeLayout == SongListLandscapeLayout.AlbumHeader) 32.dp
+                    if (horizontalHeader) 32.dp
                     else if (usePlaylistTrackStyle) { if (device.isLandscape) DetailPageHorizontalPadding else 20.dp } else 16.dp,
                 splitHeader = adaptiveLandscape && landscapeLayout == SongListLandscapeLayout.Split,
+                heroTitleBelowCover = !horizontalHeader,
                 hero = hero,
                 onNavigateBack = if (selectionMode) onSelectionDone else onBack,
                 actionSearch = actionSearch,
@@ -270,7 +276,7 @@ fun SongListDetailScreen(
                             listOf(
                                 meiloxHeaderAction(
                                     "search",
-                                    "搜索歌单",
+                                    detailSearchLabel ?: "搜索歌单",
                                     { onPlaylistSearchActiveChange(true) },
                                 ) {
                                     SfIcon(SfSymbol.Search, null)
@@ -420,12 +426,22 @@ internal fun SongListDetailPage(
     bottomPadding: Dp,
     horizontalContentPadding: Dp,
     splitHeader: Boolean,
-    hero: (@Composable () -> Unit)?,
+    hero: (@Composable (Modifier) -> Unit)?,
     onNavigateBack: () -> Unit,
+    heroTitleBelowCover: Boolean = true,
     actionSearch: GlasmioHeaderSearchState? = null,
     actions: @Composable () -> List<GlasmioHeaderAction>,
     content: LazyListScope.() -> Unit,
 ) {
+    val titlePosition = if (heroTitleBelowCover && hero != null) {
+        remember(listState, splitHeader) { MeiloXDetailTitlePosition() }
+    } else null
+    val titleProgress = titlePosition?.let {
+        rememberMeiloXDetailTitleProgress(it) { !splitHeader && listState.firstVisibleItemIndex > 0 }
+    }
+    val titleProgressProvider = titleProgress?.let { progress -> { progress.value } }
+    val pageModifier = titlePosition?.pageModifier ?: Modifier
+    val titleModifier = titlePosition?.titleModifier ?: Modifier
     if (!splitHeader) {
         MeiloXPinnedListPage(
             title = title,
@@ -436,12 +452,14 @@ internal fun SongListDetailPage(
             bottomPadding = bottomPadding,
             horizontalContentPadding = horizontalContentPadding,
             showsLargeTitle = false,
+            modifier = pageModifier,
+            collapseProgressProvider = titleProgressProvider,
             verticalArrangement = Arrangement.spacedBy(0.dp),
             onNavigateBack = onNavigateBack,
             actionSearch = actionSearch,
             actions = actions,
         ) {
-            if (hero != null) item(key = "playlist-hero") { hero() }
+            if (hero != null) item(key = "playlist-hero") { hero(titleModifier) }
             content()
         }
         return
@@ -458,6 +476,8 @@ internal fun SongListDetailPage(
     }
     MeiloXPinnedPage(
         title = title,
+        scrollBarState = listState,
+        modifier = pageModifier,
         subtitle = subtitle,
         backgroundColor = backgroundColor,
         backgroundBrush = backgroundBrush,
@@ -466,6 +486,7 @@ internal fun SongListDetailPage(
         actionSearch = actionSearch,
         actions = actions,
         topBarBlurProgress = topBarBlurProgress,
+        collapseProgressProvider = titleProgressProvider,
     ) { padding ->
         val panePadding = remember(padding, horizontalContentPadding) {
             object : PaddingValues by padding {
@@ -476,15 +497,21 @@ internal fun SongListDetailPage(
         // Keep the opaque cover gradient available to button blending inside the scroll-edge fade layer.
         val blendBackground = backgroundBrush?.takeIf { topBarBlurProgress > 0f }
         Row(Modifier.fillMaxSize().then(blendBackground?.let { Modifier.background(it) } ?: Modifier)) {
-            Column(
-                Modifier.weight(1f)
-                    .fillMaxHeight()
-                    .testTag("DetailHeroPane")
-                    .verticalScroll(heroScrollState)
-                    .padding(panePadding),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                hero?.invoke()
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                Column(
+                    Modifier.fillMaxSize()
+                        .testTag("DetailHeroPane")
+                        .verticalScroll(heroScrollState)
+                        .padding(panePadding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    hero?.invoke(titleModifier)
+                }
+                MeiloXVerticalScrollBar(
+                    heroScrollState,
+                    Modifier.align(Alignment.CenterEnd),
+                    trackPadding = PaddingValues(top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding()),
+                )
             }
             LazyColumn(
                 state = listState,

@@ -5,12 +5,12 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.ljyh.mei.data.network.NeteaseAndroidClientProfile
 import com.ljyh.mei.data.network.NeteaseWireCodec
 import com.ljyh.mei.utils.encrypt.createRandomKey
 import com.ljyh.mei.utils.encrypt.encryptEApi
@@ -464,12 +464,13 @@ class SourceCompatibilityInstrumentedTest {
                 val musicU = supplied["MUSIC_U"].orEmpty()
                 require(device.isNotBlank() && musicU.isNotBlank()) { "Existing mobile identity is required" }
                 val metrics = context.resources.displayMetrics
-                val cookies = linkedMapOf("os" to "android", "appver" to "9.5.70",
-                    "osver" to android.os.Build.VERSION.RELEASE, "channel" to "xiaomi", "versioncode" to "9005070",
-                    "mobilename" to android.os.Build.MODEL.replace(" ", "+"), "buildver" to "260818213343",
+                val profile = NeteaseAndroidClientProfile
+                val cookies = linkedMapOf("os" to profile.OS, "appver" to profile.APP_VERSION,
+                    "osver" to android.os.Build.VERSION.RELEASE, "channel" to profile.CHANNEL, "versioncode" to profile.VERSION_CODE.toString(),
+                    "mobilename" to android.os.Build.MODEL.replace(" ", "+"), "buildver" to profile.BUILD_VERSION,
                     "resolution" to "${metrics.widthPixels}x${metrics.heightPixels}", "deviceId" to device)
                 config["sDeviceId"]?.takeIf(String::isNotBlank)?.let { cookies["sDeviceId"] = it }
-                cookies.putAll(linkedMapOf("brand" to android.os.Build.BRAND, "packageType" to "release", "ntes_kaola_ad" to "1",
+                cookies.putAll(linkedMapOf("brand" to android.os.Build.BRAND, "packageType" to profile.PACKAGE_TYPE, "ntes_kaola_ad" to "1",
                     "_ntes_nuid" to createRandomKey(32), "WNMCID" to getWNMCID(), "WEVNSM" to "1.0.0",
                     "__csrf" to (if (sessionFile == null) config["csrf"].orEmpty() else supplied["__csrf"].orEmpty()).ifBlank { UUID.randomUUID().toString().replace("-", "") }))
                 config["ursAppId"]?.takeIf(String::isNotBlank)?.let { cookies["URS_APPID"] = it }
@@ -482,10 +483,10 @@ class SourceCompatibilityInstrumentedTest {
                 val path = "/api/playlist/random/list/get"
                 val request = Request.Builder().url("https://interface.music.163.com/eapi/playlist/random/list/get")
                     .header("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
-                    .header("User-Agent", "NeteaseMusic/9.5.70.260818213343(9005070);Dalvik/2.1.0 (Linux; U; Android ${android.os.Build.VERSION.RELEASE}; ${android.os.Build.MODEL} Build/${android.os.Build.ID})")
-                mapOf("x-appver" to "9.5.70", "x-buildver" to "260818213343", "x-deviceId" to device,
-                    "x-os" to "android", "x-osver" to android.os.Build.VERSION.RELEASE, "x-music-u" to musicU,
-                    "x-mam-custommark" to "okhttp", "X-Client-Enc-State" to "ENCRYPTED", "x-channel" to "xiaomi",
+                    .header("User-Agent", "${profile.USER_AGENT_PREFIX} (Linux; U; Android ${android.os.Build.VERSION.RELEASE}; ${android.os.Build.MODEL} Build/${android.os.Build.ID})")
+                mapOf("x-appver" to profile.APP_VERSION, "x-buildver" to profile.BUILD_VERSION, "x-deviceId" to device,
+                    "x-os" to profile.OS, "x-osver" to android.os.Build.VERSION.RELEASE, "x-music-u" to musicU,
+                    "x-mam-custommark" to "okhttp", "X-Client-Enc-State" to "ENCRYPTED", "x-channel" to profile.CHANNEL,
                     "x-mobilename" to android.os.Build.MODEL).forEach(request::header)
                 config["sDeviceId"]?.takeIf(String::isNotBlank)?.let { request.header("x-sDeviceId", it) }
                 val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
@@ -699,7 +700,7 @@ class SourceCompatibilityInstrumentedTest {
         }
     }
 
-    @Test fun v18MigrationKeepsRelationshipsFilesAndLegacyIdentities(): Unit = runBlocking {
+    @Test fun v17MigrationKeepsRelationshipsFilesAndLegacyIdentities(): Unit = runBlocking {
         val name = "source-migration-${UUID.randomUUID()}"
         val offline = File.createTempFile("source-migration-", ".audio", context.cacheDir)
         val bytes = byteArrayOf(1, 3, 5, 7)
@@ -707,7 +708,7 @@ class SourceCompatibilityInstrumentedTest {
         var migrated: AppDatabase? = null
         try {
             context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { old ->
-                val schema = instrumentation.context.assets.open("source-compatibility/v18.sql")
+                val schema = instrumentation.context.assets.open("source-compatibility/v17.sql")
                     .bufferedReader().use { it.readText() }
                 schema.lineSequence().filter { it.isNotBlank() && !it.startsWith("--") }
                     .forEach { old.execSQL(it) }
@@ -725,17 +726,16 @@ class SourceCompatibilityInstrumentedTest {
                 old.execSQL("INSERT INTO `like` VALUES('42')")
                 old.execSQL("INSERT INTO qqSong VALUES('42','qq-lyric-id','Title','Artist','Album',180000)")
                 old.execSQL("INSERT INTO cached_lyric VALUES('42','[00:00]Lyric',NULL,0,0,'Netease','LRC',99)")
-                old.execSQL("""INSERT INTO download_task VALUES('42','https://audio.example/old','old.flac','flac','COMPLETED',100,'Title','Artist','Album','','lossless','request-1',1,2)""")
+                old.execSQL("""INSERT INTO download_task VALUES('42','https://audio.example/old','old.flac','flac','COMPLETED',100,'Title','Artist','Album','','lossless',1,2)""")
                 old.execSQL("INSERT INTO albums VALUES(100,'Album','',1,1)")
                 old.execSQL("INSERT INTO artists VALUES(200,'Artist',NULL)")
                 old.execSQL("INSERT INTO album_artist_cross_ref VALUES(100,200)")
                 old.execSQL("INSERT INTO color VALUES('cover',123)")
-                old.version = 18
+                old.version = 17
             }
-            val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_18_19).build().also { migrated = it }
+            val db = AppDatabase.openDatabase(context, name).also { migrated = it }
             val sqlite = db.openHelper.writableDatabase
-            assertEquals(19, sqlite.version)
+            assertEquals(20, sqlite.version)
             val downloaded = checkNotNull(db.songDao().getById("42"))
             assertEquals("netease", downloaded.providerId)
             assertEquals("42", downloaded.providerTrackId)
@@ -752,7 +752,7 @@ class SourceCompatibilityInstrumentedTest {
             assertEquals("qq-lyric-id", db.qqSongDao().getSong("42").first()!!.qid)
             assertEquals("[00:00]Lyric", db.cachedLyricDao().get("42").first()!!.content)
             val download = checkNotNull(db.downloadDao().getBySongId("42"))
-            assertEquals("request-1", download.requestId)
+            assertEquals("", download.requestId)
             assertEquals("netease", download.actualAudioProviderId)
             assertNull(download.actualQuality)
             assertNull(download.resolvedTrackRef)

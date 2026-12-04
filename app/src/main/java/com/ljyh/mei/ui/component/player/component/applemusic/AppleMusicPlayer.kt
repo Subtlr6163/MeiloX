@@ -19,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
-import io.github.neoruaa.glasmio.glass.clipGlassShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -53,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.State
@@ -61,6 +61,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.foundation.Image
 import com.ljyh.mei.ui.component.player.LocalPlayerArtwork
@@ -144,7 +145,7 @@ fun AppleMusicPlayer(
 
     // --- Apple Music 特定状态 ---
     val lyricsRequest = LocalPlayerLyricsRequest.current
-    var page by remember {
+    var page by rememberSaveable {
         mutableStateOf(if (lyricsRequest?.value == true) AppleMusicPlayerPage.Lyrics else AppleMusicPlayerPage.Artwork)
     }
     LaunchedEffect(lyricsRequest?.value) {
@@ -156,8 +157,9 @@ fun AppleMusicPlayer(
     val showLyrics = page == AppleMusicPlayerPage.Lyrics
     val showQueue = page == AppleMusicPlayerPage.Queue
     val showDetail = page != AppleMusicPlayerPage.Artwork
-    var lastDetailPage by remember { mutableStateOf(AppleMusicPlayerPage.Lyrics) }
+    var lastDetailPage by rememberSaveable { mutableStateOf(AppleMusicPlayerPage.Lyrics) }
     var playerBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var playerCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var albumTextCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var headerTextCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var albumRowCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -253,6 +255,7 @@ fun AppleMusicPlayer(
         modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { coordinates ->
+                playerCoordinates = coordinates
                 val bounds = coordinates.boundsInRoot()
                 if (playerBoundsInRoot != bounds) playerBoundsInRoot = bounds
             },
@@ -433,6 +436,7 @@ fun AppleMusicPlayer(
                     isPlaying = isPlaying,
                     alpha = 1f,
                     backdrop = playerBackgroundBackdrop,
+                    behindLyrics = showLyrics,
                 )
             },
             collapsedContent = { gestures ->
@@ -626,6 +630,8 @@ fun AppleMusicPlayer(
                                     onLongClick = {},
                                     controlsVisible = stateContainer.controlsVisible,
                                     onToggleControls = { stateContainer.controlsVisible = it },
+                                    controlsTapContainer = { playerCoordinates },
+                                    controlsHeightPx = measuredControlsHeight,
                                     controlsAutoHideBlocked = stateContainer.qualityMenuVisible,
                                 )
                             },
@@ -637,12 +643,10 @@ fun AppleMusicPlayer(
                 // Metadata endpoints remain resident while the queue owns its interactive row.
                 mediaMetadata?.let { metadata ->
                     if (showAlbumInfo) {
-                        val albumTitleStyle = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp, lineHeight = 21.sp, fontWeight = FontWeight.Bold,
-                        )
-                        val albumArtistStyle = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 17.sp, lineHeight = 21.sp, fontWeight = FontWeight.Normal,
-                        )
+                        // iOS lays the now-playing header out with Title 2 (22 pt bold, display
+                        // cut) for the track and Body (17 pt) for the artist line.
+                        val albumTitleStyle = MaterialTheme.typography.headlineSmall
+                        val albumArtistStyle = MaterialTheme.typography.bodyLarge
                         // Anchor the row independently of fallback-font text height, like the lyric header.
                         val albumInfoHeight = with(density) {
                             maxOf(
@@ -891,11 +895,10 @@ internal fun Modifier.playerArtworkAppearance(
 ): Modifier {
     var cachedShadowHalfPx = Int.MIN_VALUE
     var cachedShadowShape: Shape = RectangleShape
-    val clipPath = Path()
+    val artworkOutline = Path()
     var cachedClipHalfPx = Int.MIN_VALUE
     var cachedClipSize = Size.Unspecified
     var cachedClipDirection: LayoutDirection? = null
-    var cachedClipShape: ContinuousRoundedRectangle? = null
     return graphicsLayer {
         val current = frame()
         val scale = (current.bounds.width / size.width.coerceAtLeast(1f)).coerceAtLeast(0.001f)
@@ -915,30 +918,23 @@ internal fun Modifier.playerArtworkAppearance(
         val scale = (current.bounds.width / size.width.coerceAtLeast(1f)).coerceAtLeast(0.001f)
         val cornerPx = (current.cornerRadius / scale).coerceAtLeast(0f)
         val halfPx = (cornerPx * 2f).roundToInt()
-        val radius = halfPx * 0.5f
-        val shape = if (cachedClipShape != null &&
-            cachedClipHalfPx == halfPx &&
-            cachedClipSize == size &&
-            cachedClipDirection == layoutDirection
+        if (cachedClipHalfPx != halfPx ||
+            cachedClipSize != size ||
+            cachedClipDirection != layoutDirection
         ) {
-            cachedClipShape!!
-        } else {
-            val next = ContinuousRoundedRectangle(radius)
-            clipPath.rewind()
+            val next = ContinuousRoundedRectangle(halfPx * 0.5f)
+            artworkOutline.rewind()
             when (val outline = next.createOutline(size, layoutDirection, this)) {
-                is Outline.Rectangle -> clipPath.addRect(outline.rect)
-                is Outline.Rounded -> clipPath.addRoundRect(outline.roundRect)
-                is Outline.Generic -> clipPath.addPath(outline.path)
+                is Outline.Rectangle -> artworkOutline.addRect(outline.rect)
+                is Outline.Rounded -> artworkOutline.addRoundRect(outline.roundRect)
+                is Outline.Generic -> artworkOutline.addPath(outline.path)
             }
             cachedClipHalfPx = halfPx
             cachedClipSize = size
             cachedClipDirection = layoutDirection
-            cachedClipShape = next
-            next
         }
-        // Keep exact G2 continuous squircle corners bounded to corner tiles without
-        // uploading 1056x1056 SW path masks on every animated fluid-background frame.
-        clipGlassShape(Rect(Offset.Zero, size), radius, shape, clipPath) {
+        // A single contour avoids seams between independently rasterized clips.
+        clipPath(artworkOutline) {
             this@drawWithContent.drawContent()
         }
     }

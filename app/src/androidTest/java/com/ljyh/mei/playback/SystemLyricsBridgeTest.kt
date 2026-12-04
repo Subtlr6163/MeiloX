@@ -6,15 +6,21 @@ import android.media.MediaMetadata
 import android.media.Rating
 import android.media.session.PlaybackState
 import android.os.Bundle
+import android.os.Parcel
 import android.os.SystemClock
 import android.text.SpannableString
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata as PlayerMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.PlatformLyricsSessionAccess
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.hchen.superlyricapi.SuperLyricLine
+import com.hchen.superlyricapi.model.Line
+import com.hchen.superlyricapi.model.Lyric
+import com.hchen.superlyricapi.model.Word
 import com.ljyh.mei.data.model.MediaMetadata as SongMetadata
 import com.ljyh.mei.ui.model.LyricData
 import com.ljyh.mei.ui.model.LyricSource
@@ -39,6 +45,37 @@ import org.junit.runner.RunWith
 class SystemLyricsBridgeTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun legacyParcelCarriesTheCurrentLineInReceiverOrder() {
+        val lyric = Lyric("song", "Title", "Artist", "Album", 10_000, listOf(
+            Line("First", 1_000, 2_000),
+            Line("Second", 3_000, 4_000, listOf(Word("Second", 3_100, 3_900)), "Translation", "Harmony"),
+            Line("Third", 6_000, 7_000),
+        ))
+        assertNull(lyric.legacyLineAt(500))
+        val data = requireNotNull(lyric.legacyLineAt(5_000))
+        val parcel = Parcel.obtain()
+        try {
+            data.writeToParcel(parcel, 0)
+            parcel.setDataPosition(0)
+            assertEquals(listOf("Title", "Artist", "Album"), List(3) { parcel.readString() })
+            val loader = SuperLyricLine::class.java.classLoader
+            val current = requireNotNull(parcel.readParcelable<SuperLyricLine>(loader))
+            assertEquals("Second", current.text)
+            assertEquals(3_000L, current.startTime)
+            assertEquals(4_000L, current.endTime)
+            val word = requireNotNull(current.words).single()
+            assertEquals("Second", word.word)
+            assertEquals(3_100L, word.startTime)
+            assertEquals(3_900L, word.endTime)
+            assertEquals("Harmony", parcel.readParcelable<SuperLyricLine>(loader)?.text)
+            assertEquals("Translation", parcel.readParcelable<SuperLyricLine>(loader)?.text)
+        } finally {
+            parcel.recycle()
+        }
+    }
 
     @Test
     fun serializesLineKaraokeTranslationAndNoLyricsWithinBounds() {
@@ -157,6 +194,65 @@ class SystemLyricsBridgeTest {
                 fixture.metadata.getString(MediaMetadata.METADATA_KEY_TITLE) == "Example song"
         }
         assertNull(fixture.metadata.getBitmap(MediaMetadata.METADATA_KEY_ART))
+    }
+
+    @Test
+    fun externalLyricsPublishSongAndArtistBelowTheCurrentLine() = withSession(useExternalPlayer = true) { fixture ->
+        val firstMetadata = PlayerMetadata.Builder()
+            .setTitle("Example song")
+            .setDisplayTitle("Original display title")
+            .setArtist("Example artist")
+            .setSubtitle("Original subtitle")
+            .build()
+        val secondMetadata = PlayerMetadata.Builder()
+            .setTitle("Solo song")
+            .setSubtitle("Unrelated subtitle")
+            .build()
+        fun awaitLabels(id: String, title: String, displayTitle: String?, artist: String?, subtitle: String?) {
+            await("Expected title and credit for $id: $title / $artist") {
+                val metadata = fixture.platform.controller.metadata ?: return@await false
+                metadata.getString(MediaMetadata.METADATA_KEY_MEDIA_ID) == id &&
+                    metadata.getString(MediaMetadata.METADATA_KEY_TITLE) == title &&
+                    metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE) == displayTitle &&
+                    metadata.getString(MediaMetadata.METADATA_KEY_ARTIST) == artist &&
+                    metadata.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE) == subtitle
+            }
+        }
+
+        onMain {
+            fixture.player.setMediaItems(listOf(
+                item("song-1", fixture.file).buildUpon().setMediaMetadata(firstMetadata).build(),
+                item("song-2", fixture.file).buildUpon().setMediaMetadata(secondMetadata).build(),
+            ))
+        }
+        awaitLabels("song-1", "Example song", "Original display title", "Example artist", "Original subtitle")
+
+        val combined = "Example song - Example artist"
+        onMain { fixture.publisher.setExternalLyrics("song-1", "First lyric") }
+        awaitLabels("song-1", "First lyric", "First lyric", combined, combined)
+        assertEquals("First lyric", fixture.metadata.description.title.toString())
+        assertEquals(combined, fixture.metadata.description.subtitle.toString())
+
+        onMain { fixture.publisher.setExternalLyrics("song-1", "Next lyric") }
+        awaitLabels("song-1", "Next lyric", "Next lyric", combined, combined)
+        onMain {
+            assertEquals("Example song", fixture.player.mediaMetadata.title?.toString())
+            assertEquals("Example artist", fixture.player.mediaMetadata.artist?.toString())
+            assertEquals(firstMetadata, fixture.player.getMediaItemAt(0).mediaMetadata)
+            assertEquals(secondMetadata, fixture.player.getMediaItemAt(1).mediaMetadata)
+            fixture.publisher.setExternalLyrics("song-1", " ")
+        }
+        awaitLabels("song-1", "Example song", "Original display title", "Example artist", "Original subtitle")
+
+        onMain { fixture.publisher.setExternalLyrics("song-1", "Previous track lyric") }
+        awaitLabels("song-1", "Previous track lyric", "Previous track lyric", combined, combined)
+        onMain { fixture.player.seekToDefaultPosition(1) }
+        awaitLabels("song-2", "Solo song", null, null, "Unrelated subtitle")
+
+        onMain { fixture.publisher.setExternalLyrics("song-2", "Solo lyric") }
+        awaitLabels("song-2", "Solo lyric", "Solo lyric", "Solo song", "Solo song")
+        onMain { fixture.publisher.setExternalLyrics(null, null) }
+        awaitLabels("song-2", "Solo song", null, null, "Unrelated subtitle")
     }
 
     @Test
@@ -378,7 +474,11 @@ class SystemLyricsBridgeTest {
 
     private fun item(mediaId: String, file: File) = MediaItem.Builder().setMediaId(mediaId).setUri(file.toURI().toString()).build()
 
-    private fun withSession(translationActionEnabled: Boolean = true, block: (Fixture) -> Unit) {
+    private fun withSession(
+        translationActionEnabled: Boolean = true,
+        useExternalPlayer: Boolean = false,
+        block: (Fixture) -> Unit,
+    ) {
         val pcmBytes = 8_000 * 10 * 2
         val wav = ByteBuffer.allocate(44 + pcmBytes).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(36 + pcmBytes).put("WAVEfmt ".toByteArray())
@@ -387,7 +487,10 @@ class SystemLyricsBridgeTest {
         val file = File.createTempFile("system-lyrics-", ".wav", context.cacheDir).apply { writeBytes(wav.array()) }
         val fixture = onMain {
             val player = ExoPlayer.Builder(context).build().apply { volume = 0f }
-            val session = MediaSession.Builder(context, player).setId("system-lyrics-${SystemClock.elapsedRealtimeNanos()}").build()
+            val sessionPlayer: Player = if (useExternalPlayer) ExternalMediaPlayer(player) else player
+            val session = MediaSession.Builder(context, sessionPlayer)
+                .setId("system-lyrics-${SystemClock.elapsedRealtimeNanos()}")
+                .build()
             Fixture(player, session, PlatformLyricsSessionAccess.get(session), ColorOsLyricsPublisher(context, session, translationActionEnabled = translationActionEnabled), file)
                 .also { player.setMediaItem(item("song-1", file)); player.prepare() }
         }
