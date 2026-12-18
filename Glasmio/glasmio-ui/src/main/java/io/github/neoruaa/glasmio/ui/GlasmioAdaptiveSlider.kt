@@ -31,6 +31,7 @@ import androidx.compose.ui.util.lerp
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.layerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCombinedBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import com.kyant.shapes.Capsule
 import io.github.neoruaa.glasmio.core.*
@@ -48,7 +49,7 @@ fun GlasmioAdaptiveSlider(
     enabled: Boolean = true,
     deferSelection: Boolean = false,
     onValueChangeFinished: (() -> Unit)? = null,
-    backdrop: Backdrop = LocalGlassBackdrop.current,
+    backdrop: Backdrop = emptyBackdrop(),
     showLabels: Boolean = false,
     labels: List<String> = listOf("0%", "50%", "100%"),
     captionOverride: String? = null,
@@ -83,7 +84,7 @@ fun <T> GlasmioSegmentedControl(
     deferSelection: Boolean = false,
     hiddenItems: Set<T> = emptySet(),
     onAdaptiveValueChangeFinished: (() -> Unit)? = null,
-    backdrop: Backdrop = LocalGlassBackdrop.current,
+    backdrop: Backdrop = emptyBackdrop(),
     showLabels: Boolean = false,
     captionOverride: String? = null,
     adaptiveLabels: List<String> = listOf("0%", "50%", "100%"),
@@ -134,12 +135,31 @@ private class AdaptiveSpring(initial: Float, private val defaultSpec: LiquidMenu
 private data class AdaptiveCell(val left: Float, val width: Float) { val center get() = left + width / 2f }
 private data class AdaptiveGeometry(val width: Float, val unit: Float, val cells: List<AdaptiveCell>)
 
-private fun adaptiveGeometry(width: Float, weights: List<Float>): AdaptiveGeometry {
+private fun adaptiveGeometry(width: Float, weights: FloatArray): AdaptiveGeometry {
     val unit = width / weights.sum().coerceAtLeast(.001f)
     var left = 0f
     return AdaptiveGeometry(width, unit, weights.map { weight ->
         AdaptiveCell(left, unit * weight).also { left += it.width }
     })
+}
+
+private fun <T> AdaptiveGeometry.ordinaryCenter(
+    position: Float,
+    items: List<Pair<T, String>>,
+    adaptiveIndex: Int,
+    hiddenItems: Set<T>,
+): Float {
+    var before = -1
+    var after = -1
+    for (index in cells.indices) {
+        if (index == adaptiveIndex || items[index].first in hiddenItems) continue
+        if (before < 0 || index <= position) before = index
+        after = index
+        if (index >= position) break
+    }
+    if (before < 0) return cells[adaptiveIndex].center
+    if (before == after) return cells[before].center
+    return lerp(cells[before].center, cells[after].center, ((position - before) / (after - before)).coerceIn(0f, 1f))
 }
 
 @Composable
@@ -217,10 +237,13 @@ private fun <T> AdaptiveSegmentedRenderer(
         restingFill.target(if (dragKind != 0) 0f else .8f)
     }
     val source = rememberLayerBackdrop()
-    val combined = rememberCombinedBackdrop(backdrop, source)
+    val lensSource = rememberControlLensSource(backdrop, active = LocalGlassAppearance.current.usesBackdrop)
+    val combined = rememberCombinedBackdrop(lensSource.backdrop, source)
+    val lensOverlay = rememberSheetControlLensOverlay()
     val trackColor = colors.systemGray5
     BoxWithConstraints(modifier.swipeBackExcluded(enabled).fillMaxWidth().then(if (standalone) Modifier.semantics(mergeDescendants = true) { } else Modifier)) {
-        val weights = items.map { (key, _) ->
+        val weights = FloatArray(items.size) { index ->
+            val key = items[index].first
             if (key in hiddenItems) 0f else if (key == adaptiveItem && expanded) 3f else 1f
         }
         val targetGeometry = adaptiveGeometry(constraints.maxWidth.toFloat(), weights)
@@ -237,8 +260,21 @@ private fun <T> AdaptiveSegmentedRenderer(
                 bounds.getValue(key).second.target(targetGeometry.cells[index].width)
             }
         }
-        val tracks = listOf(expansion, ordinaryOpacity, position, child, scale, restingFill, unit) +
-            items.flatMap { (key, _) -> bounds.getValue(key).let { listOf(visibility.getValue(key), it.first, it.second) } }
+        val tracks = ArrayList<AdaptiveSpring>(7 + items.size * 3).apply {
+            add(expansion)
+            add(ordinaryOpacity)
+            add(position)
+            add(child)
+            add(scale)
+            add(restingFill)
+            add(unit)
+            items.forEach { (key, _) ->
+                val (left, width) = bounds.getValue(key)
+                add(visibility.getValue(key))
+                add(left)
+                add(width)
+            }
+        }
         val running = tracks.any { it.running }
         LaunchedEffect(running, tracks) {
             if (!running) return@LaunchedEffect
@@ -256,12 +292,7 @@ private fun <T> AdaptiveSegmentedRenderer(
         val currentAdaptiveIndex by rememberUpdatedState(adaptiveIndex)
         val currentLtr by rememberUpdatedState(ltr)
         fun childCenter(): Float = geometry.cells[adaptiveIndex].left + geometry.unit * (.5f + 2f * child.value)
-        val centers = items.indices.filter { it != adaptiveIndex && items[it].first !in hiddenItems }
-            .map { it to geometry.cells[it].center }.ifEmpty { listOf(adaptiveIndex to geometry.cells[adaptiveIndex].center) }
-        val before = centers.lastOrNull { it.first <= position.value } ?: centers.first()
-        val after = centers.firstOrNull { it.first >= position.value } ?: centers.last()
-        val center = if (before.first == after.first) before.second else lerp(before.second, after.second,
-            ((position.value - before.first) / (after.first - before.first)).coerceIn(0f, 1f))
+        val center = geometry.ordinaryCenter(position.value, items, adaptiveIndex, hiddenItems)
         val thumbWidth = (geometry.unit - with(density) { 4.dp.toPx() }).coerceAtLeast(1f)
         val ordinaryLeft = center - thumbWidth / 2f
         val childLeft = childCenter() - thumbWidth / 2f
@@ -288,6 +319,8 @@ private fun <T> AdaptiveSegmentedRenderer(
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Box(
                 Modifier.fillMaxWidth().height(56.dp).alpha(if (enabled) 1f else .45f)
+                    .then(lensSource.modifier)
+                    .then(lensOverlay?.anchorModifier ?: Modifier)
                     .pointerInput(enabled, adaptiveEnabled, ltr, adaptiveItem, discrete) {
                         if (!enabled) return@pointerInput
                         fun logical(x: Float) = if (currentLtr) x else size.width - x
@@ -409,10 +442,10 @@ private fun <T> AdaptiveSegmentedRenderer(
                         }
                     },
             ) {
-                Box(Modifier.fillMaxSize().clip(Capsule()).background(trackColor))
+                Box(Modifier.fillMaxSize().background(trackColor, ConvexCapsule))
                 Box(
                     Modifier.fillMaxSize().clearAndSetSemantics { }.alpha(0f).layerBackdrop(source)
-                        .clip(Capsule()).background(trackColor),
+                        .clip(ConvexCapsule).background(trackColor),
                 ) {
                     AdaptiveContents(items, selectedIndex, adaptiveIndex, geometry, expansion.value,
                         itemContent, thumbContent, Modifier.fillMaxSize())
@@ -422,7 +455,7 @@ private fun <T> AdaptiveSegmentedRenderer(
                     Box(Modifier.align(AbsoluteAlignment.TopLeft)
                         .absoluteOffset { androidx.compose.ui.unit.IntOffset(ordinaryPhysicalLeft.roundToInt(), with(density) { 2.dp.roundToPx() }) }
                         .width(with(density) { thumbWidth.toDp() }).height(52.dp)
-                        .alpha(ordinaryOpacity.value.coerceIn(0f, 1f)).clip(Capsule()).background(colors.elevatedBackground))
+                        .alpha(ordinaryOpacity.value.coerceIn(0f, 1f)).background(colors.elevatedBackground, ConvexCapsule))
                 }
                 AdaptiveContents(items, selectedIndex, adaptiveIndex, geometry, expansion.value,
                     itemContent, thumbContent, Modifier.fillMaxSize().clearAndSetSemantics { })
@@ -436,19 +469,23 @@ private fun <T> AdaptiveSegmentedRenderer(
                     if (index == adaptiveIndex) Box(Modifier.fillMaxSize().alpha((1f - expansion.value).coerceIn(0f, 1f)),
                         contentAlignment = Alignment.Center) { AdaptiveThumbGlyph(thumbContent) }
                 }
-                if (showChildThumb) {
+                val lifted = { dragKind == 1 || scale.value > 1.0001f }
+                val overlay = lensOverlay.takeIf { GlasmioTheme.appearance.usesBackdrop }
+                PlaceControlLens(overlay, active = lifted, visible = showChildThumb) {
                     val thumbModifier = Modifier.align(AbsoluteAlignment.TopLeft)
                         .absoluteOffset { androidx.compose.ui.unit.IntOffset(physicalLeft.roundToInt(), with(density) { 2.dp.roundToPx() }) }
                         .width(with(density) { thumbWidth.toDp() }).height(52.dp)
                         .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
                         .clearAndSetSemantics { }
                     GlassSurface(
-                        modifier = thumbModifier.alpha(expansion.value.coerceIn(0f, 1f)),
+                        modifier = thumbModifier.alpha(
+                            expansion.value.coerceIn(0f, 1f) * if (!enabled && overlay != null && lifted()) .45f else 1f,
+                        ),
                         backdrop = combined, shape = Capsule(), material = NavigationGlassMaterial.Clear,
                         navigationSurfaceColor = null, onClick = null,
                         pressHighlight = null,
                     ) {
-                        Box(Modifier.fillMaxSize().clip(Capsule()).background(Color.White.copy(alpha = restingFill.value.coerceIn(0f, 1f))))
+                        Box(Modifier.fillMaxSize().background(Color.White.copy(alpha = restingFill.value.coerceIn(0f, 1f)), ConvexCapsule))
                         AdaptiveThumbGlyph(thumbContent, Color.Black)
                     }
                 }
@@ -519,14 +556,16 @@ private fun AdaptiveCaptions(
     content: @Composable (Int) -> Unit,
 ) {
     Layout(modifier = modifier, content = { geometry.cells.indices.forEach { Box { content(it) } } }) { measurables, constraints ->
-        val children = measurables.mapIndexed { index, child ->
+        var visibleHeight = -1
+        val children = Array(measurables.size) { index ->
             val targetWidth = targetGeometry.cells[index].width
             // Only placement animates: a disappearing caption must never wrap into a zero-width cell.
             val width = (if (targetWidth > 0f) targetWidth else targetGeometry.unit).roundToInt().coerceAtLeast(0)
-            child.measure(constraints.copy(minWidth = width, maxWidth = width))
+            measurables[index].measure(constraints.copy(minWidth = width, maxWidth = width)).also {
+                if (targetWidth > 0f) visibleHeight = maxOf(visibleHeight, it.height)
+            }
         }
-        val height = children.indices.filter { targetGeometry.cells[it].width > 0f }
-            .maxOfOrNull { children[it].height } ?: constraints.minHeight
+        val height = if (visibleHeight < 0) constraints.minHeight else visibleHeight
         layout(constraints.maxWidth, height) {
             children.forEachIndexed { index, child ->
                 child.placeRelative((geometry.cells[index].center - child.width / 2f).roundToInt(), 0)
@@ -538,9 +577,9 @@ private fun AdaptiveCaptions(
 @Composable
 private fun AdaptiveCells(geometry: AdaptiveGeometry, modifier: Modifier, content: @Composable (Int) -> Unit) {
     Layout(modifier = modifier, content = { geometry.cells.indices.forEach { Box { content(it) } } }) { measurables, constraints ->
-        val children = measurables.mapIndexed { index, child ->
-            child.measure(constraints.copy(minWidth = geometry.cells[index].width.roundToInt().coerceAtLeast(0),
-                maxWidth = geometry.cells[index].width.roundToInt().coerceAtLeast(0)))
+        val children = Array(measurables.size) { index ->
+            val width = geometry.cells[index].width.roundToInt().coerceAtLeast(0)
+            measurables[index].measure(constraints.copy(minWidth = width, maxWidth = width))
         }
         val height = children.maxOfOrNull { it.height } ?: constraints.minHeight
         layout(constraints.maxWidth, height) {
@@ -560,7 +599,7 @@ private fun <T> AdaptiveContents(
     Box(Modifier.fillMaxSize().alpha(if (geometry.cells[index].width > 0f) 1f else 0f), contentAlignment = Alignment.Center) {
         if (index == adaptiveIndex) {
             val alpha = expansion.coerceIn(0f, 1f)
-            Box(Modifier.fillMaxSize().alpha(alpha).clip(Capsule()).background(colors.systemGray4))
+            Box(Modifier.fillMaxSize().alpha(alpha).background(colors.systemGray4, ConvexCapsule))
             if (index != selectedIndex) Box(Modifier.alpha((1f - expansion).coerceIn(0f, 1f))) { AdaptiveThumbGlyph(thumbContent) }
             AdaptiveGlyphAt(geometry.unit / 2f, Modifier.alpha(alpha)) { SfIcon("circle.dotted", null, size = 22.dp, tint = Color(0xFF8E8E93)) }
             AdaptiveGlyphAt(geometry.cells[index].width - geometry.unit / 2f, Modifier.alpha(alpha)) { SfIcon("circle", null, size = 22.dp, tint = Color(0xFF8E8E93)) }
@@ -586,6 +625,6 @@ private fun AdaptiveThumbGlyph(content: (@Composable () -> Unit)?, tint: Color =
         painterResource(io.github.neoruaa.glasmio.icons.R.drawable.glasmio_adaptive_audio),
         // Native 22 pt symbol metrics produce 25 pt of ink; the padded asset needs 30 dp.
         contentDescription = null, modifier = Modifier.size(30.dp),
-        colorFilter = ColorFilter.tint(tint),
+        colorFilter = remember(tint) { ColorFilter.tint(tint) },
     )
 }

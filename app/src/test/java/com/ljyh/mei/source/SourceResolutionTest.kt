@@ -253,9 +253,63 @@ class SourceResolutionTest {
 
     @Test fun outgoingSmsLoginDistinguishesSignedInFromCodeSent() {
         fun outcome(json: String) = com.ljyh.mei.source.shared.sourceSmsLoginAuthenticated(com.google.gson.JsonParser.parseString(json))
+        fun verified(json: String) = com.ljyh.mei.source.shared.requireSourceLoginAuthenticated(com.google.gson.JsonParser.parseString(json))
         assertTrue(outcome("""{"authenticated":true,"id":"user/007"}"""))
         assertFalse(outcome("""{"status":"sent"}"""))
-        for (invalid in listOf("""{"id":"stale-user"}""", """{"authenticated":false,"id":"stale-user"}""", """{"authenticated":"true"}""")) {
+        verified("""{"authenticated":true,"id":"user/007"}""")
+        try {
+            outcome("""{"status":"rejected","message":"请确认是否本人账号"}""")
+            fail("Rejected SMS request must surface sanitized rejection")
+        } catch (rejected: com.ljyh.mei.source.shared.SourceLoginRejectedException) {
+            assertEquals("请确认是否本人账号", rejected.displayMessage)
+            assertEquals("Source login rejected", rejected.message)
+        }
+        try {
+            verified("""{"status":"rejected","message":"验证码错误"}""")
+            fail("Rejected login must surface sanitized rejection")
+        } catch (rejected: com.ljyh.mei.source.shared.SourceLoginRejectedException) {
+            assertEquals("验证码错误", rejected.displayMessage)
+        }
+        try {
+            outcome(
+                """{"status":"phone_reuse_confirmation","challengeId":"reuse-1","nickname":"原绑定昵称","avatarUrl":"https://p1.music.126.net/a.jpg","createTime":1700000000000,"message":"请确认是否本人账号"}""",
+            )
+            fail("Phone reuse confirmation must surface structured challenge")
+        } catch (confirm: com.ljyh.mei.source.shared.SourcePhoneReuseConfirmationRequiredException) {
+            assertEquals("reuse-1", confirm.challenge.challengeId)
+            assertEquals("原绑定昵称", confirm.challenge.nickname)
+            assertEquals("https://p1.music.126.net/a.jpg", confirm.challenge.avatarUrl)
+            assertEquals(1700000000000L, confirm.challenge.createTimeMs)
+            assertEquals("请确认是否本人账号", confirm.challenge.message)
+        }
+        try {
+            verified("""{"status":"phone_reuse_confirmation","challengeId":"reuse-2","nickname":"","avatarUrl":"http://insecure.example/a.jpg"}""")
+            fail("Phone reuse confirmation must also propagate from verify login")
+        } catch (confirm: com.ljyh.mei.source.shared.SourcePhoneReuseConfirmationRequiredException) {
+            assertEquals("reuse-2", confirm.challenge.challengeId)
+            assertEquals("", confirm.challenge.nickname)
+            assertNull(confirm.challenge.avatarUrl)
+            assertNull(confirm.challenge.createTimeMs)
+        }
+        try {
+            outcome("""{"status":"phone_reuse_confirmation","challengeId":"reuse-3","nickname":"原账号","avatarUrl":"https://p1.music.126.net/a\nb.jpg"}""")
+            fail("Phone reuse confirmation with malformed avatar must still allow confirmation without avatar")
+        } catch (confirm: com.ljyh.mei.source.shared.SourcePhoneReuseConfirmationRequiredException) {
+            assertEquals("reuse-3", confirm.challenge.challengeId)
+            assertEquals("原账号", confirm.challenge.nickname)
+            assertNull(confirm.challenge.avatarUrl)
+        }
+        for (invalid in listOf(
+            """{"id":"stale-user"}""",
+            """{"authenticated":false,"id":"stale-user"}""",
+            """{"authenticated":"true"}""",
+            """{"status":"rejected"}""",
+            """{"status":"rejected","message":"   "}""",
+            """{"status":"rejected","message":"bad\u0000text"}""",
+            """{"status":"rejected","message":"${"a".repeat(241)}"}""",
+            """{"status":"phone_reuse_confirmation"}""",
+            """{"status":"phone_reuse_confirmation","challengeId":"reuse-4","nickname":"bad\u0000nick"}""",
+        )) {
             try { outcome(invalid); fail("Only an explicit successful login may dismiss the sign-in sheet") }
             catch (error: SourceException) { assertEquals(SourceErrorCode.INVALID_RESPONSE, error.code) }
         }
@@ -1245,6 +1299,64 @@ class SourceResolutionTest {
         override suspend fun reorderTracks(ref: PlaylistRef, tracks: List<TrackRef>) { writes += "reorder" }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun favoritePreviewSurvivesLeavingThePageAndRollsBackOnRejectedWrite() = runTest {
+        var reads = 0
+        var reject = false
+        var entered = CompletableDeferred<Unit>()
+        var release = CompletableDeferred<Unit>()
+        val source = object : ContentProvider() {
+            override suspend fun liked(ref: TrackRef): Boolean {
+                reads++
+                return true
+            }
+
+            override suspend fun setLiked(ref: TrackRef, liked: Boolean) {
+                entered.complete(Unit)
+                release.await()
+                if (reject) throw SourceException(SourceErrorCode.UNAVAILABLE)
+            }
+        }
+        val registry = ProviderRegistry(listOf(source))
+        val router = SourceRouter(registry, SourceMutationCoordinator(registry, backgroundScope))
+        val track = source.track.ref
+        val otherTrack = TrackRef(source.id, "unaffected")
+        val favorites = router.trackFavorites
+        val refs = listOf(track, otherTrack)
+        favorites.load(refs)
+        favorites.load(refs)
+        assertEquals(2, reads)
+
+        val leavingPage = launch { router.setLiked(track, false, optimistic = true) }
+        entered.await()
+        assertEquals(false, favorites.state.value[track])
+        assertEquals(true, favorites.state.value[otherTrack])
+        leavingPage.cancelAndJoin()
+        assertEquals(false, favorites.state.value[track])
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(false, favorites.state.value.confirmed[track])
+        assertTrue(favorites.state.value.previews.isEmpty())
+        favorites.load(refs)
+        assertEquals(2, reads)
+
+        reject = true
+        entered = CompletableDeferred()
+        release = CompletableDeferred()
+        val rejected = async { runCatching { router.setLiked(track, true, optimistic = true) } }
+        entered.await()
+        assertEquals(true, favorites.state.value[track])
+        release.complete(Unit)
+        assertEquals(SourceErrorCode.UNAVAILABLE, (rejected.await().exceptionOrNull() as SourceException).code)
+        assertEquals(false, favorites.state.value[track])
+        assertEquals(true, favorites.state.value[otherTrack])
+
+        source.accountRevision.value = "other-account"
+        runCurrent()
+        assertNull(favorites.state.value[track])
+        assertNull(favorites.state.value[otherTrack])
+    }
+
     @Test fun favoriteTogglesReadUnknownStateAndQueueOppositeConfirmedTargets() = runTest {
         var confirmed = false
         var reads = 0
@@ -1602,7 +1714,8 @@ class SourceResolutionTest {
         val tracks = listOf(provider.track.ref)
         router.setLiked(provider.track.ref, true)
         val trackLikeRevision = router.trackLikeRevision.value
-        assertEquals(1L, trackLikeRevision)
+        assertEquals(1L, trackLikeRevision.sequence)
+        assertEquals(provider.track.ref, trackLikeRevision.track)
         router.setSaved(AlbumRef(provider.id, "featured"), true)
         assertEquals(trackLikeRevision, router.trackLikeRevision.value)
         router.createPlaylist(provider.id, "New")
@@ -1612,7 +1725,9 @@ class SourceResolutionTest {
         router.reorderTracks(ref, tracks)
         router.deletePlaylist(ref)
         assertEquals(8L, router.contentRevision.value)
-        assertEquals(5L, router.trackLikeRevision.value)
+        val afterPlaylistEdits = router.trackLikeRevision.value
+        assertEquals(5L, afterPlaylistEdits.sequence)
+        assertNull(afterPlaylistEdits.track)
         provider.canWriteLikes = false
         try { router.setLiked(provider.track.ref, false); fail() } catch (error: SourceException) { assertEquals(SourceErrorCode.UNSUPPORTED, error.code) }
         provider.canWriteLikes = true
@@ -1621,7 +1736,7 @@ class SourceResolutionTest {
         try { router.addTracks(ref, listOf(TrackRef("foreign", "42"))); fail() } catch (error: SourceException) { assertEquals(SourceErrorCode.UNSUPPORTED, error.code) }
         assertEquals(8, provider.writes.size)
         assertEquals(8L, router.contentRevision.value)
-        assertEquals(5L, router.trackLikeRevision.value)
+        assertEquals(afterPlaylistEdits, router.trackLikeRevision.value)
     }
 
     @Test fun queuedTrackOrderRejectsAContentChangeBeforeItsSerializedWrite() = runTest {
@@ -1670,7 +1785,7 @@ class SourceResolutionTest {
     }
     private val original = track("original")
     private fun track(provider: String, title: String = "Song", duration: Long = 200_000) = Track(TrackRef(provider, "same:id/雪"), title, listOf(SourceArtist("Artist")), SourceAlbum("Album"), duration)
-    private class Provider(override val id: String, val candidate: Track, val failure: SourceErrorCode? = null) : MusicProvider, CatalogCapability, PlaybackCapability {
+    private open class Provider(override val id: String, val candidate: Track, val failure: SourceErrorCode? = null) : MusicProvider, CatalogCapability, PlaybackCapability {
         override val displayName = id
         override val capabilities = setOf(SourceCapability.SEARCH, SourceCapability.TRACK, SourceCapability.PLAYBACK)
         var calls = 0
@@ -1869,6 +1984,44 @@ class SourceResolutionTest {
         assertEquals("standard", result.resource.quality)
         assertEquals(0, a.calls)
     }
+    @Test fun matchedSourceTriesLowerQualitiesBeforeChangingProviders() = runTest {
+        val attempts = mutableListOf<String>()
+        var refusal = SourceException(SourceErrorCode.UNAVAILABLE)
+        val matched = object : Provider("a", track("a")), QualityCapability {
+            override var supportsQualitySelection = true
+            override suspend fun availableQualities(ref: TrackRef) = listOf("jymaster", "lossless", "exhigh")
+            override suspend fun resolve(ref: TrackRef, requestedQuality: String): AudioResource {
+                assertEquals(candidate.ref, ref)
+                attempts += requestedQuality
+                if (requestedQuality in setOf("jymaster", "hires")) throw refusal
+                return AudioResource("https://audio.example/$requestedQuality", requestedQuality)
+            }
+        }
+        val origin = Provider("original", original)
+        val playback = resolver(listOf(origin, matched), SourceSettings(true, false, listOf("a")))
+        val first = playback.resolve(original, "jymaster")
+        assertEquals(listOf("jymaster", "hires", "lossless"), attempts)
+        assertEquals("lossless", first.resource.quality)
+        assertEquals(original.ref, first.originTrackRef)
+        assertEquals(matched.candidate.ref, first.resolvedTrackRef)
+        assertEquals("exhigh", playback.resolve(original, "jymaster", setOf(audioResourceIdentity(first))).resource.quality)
+        assertEquals(0, origin.calls)
+
+        attempts.clear()
+        refusal = SourceException(SourceErrorCode.AUTH_EXPIRED)
+        assertEquals(origin.id, playback.resolve(original, "hires").actualAudioProviderId)
+        assertEquals(listOf("hires"), attempts)
+        refusal = SourceRuntimeUnavailableException()
+        val failure = runCatching { playback.resolve(original, "hires", setOf("rejected")) }.exceptionOrNull()
+        assertSame(refusal, failure?.cause)
+        assertEquals(listOf("hires", "hires"), attempts)
+        attempts.clear()
+        refusal = SourceException(SourceErrorCode.UNAVAILABLE)
+        matched.supportsQualitySelection = false
+        playback.invalidate()
+        assertEquals(origin.id, playback.resolve(original, "jymaster").actualAudioProviderId)
+        assertEquals(listOf("jymaster"), attempts)
+    }
     @Test fun unavailableRuntimeStopsProviderFallbackAndDoesNotCacheTheFailure() = runTest {
         val origin = Provider("original", original)
         val alternate = Provider("a", track("a"))
@@ -1895,16 +2048,19 @@ class SourceResolutionTest {
         assertEquals(0, alternate.calls)
         assertEquals(SourceErrorCode.UNAVAILABLE, resolver.lastAttempts.value.single().error)
     }
-    @Test fun ordinaryUnavailableResourceStillAllowsConfiguredProviderFallback() = runTest {
-        val origin = Provider("original", original)
-        val alternate = Provider("a", track("a"))
-        val result = resolver(listOf(origin, alternate)).resolve(original, "exhigh", originalResolver = {
-            throw SourceException(SourceErrorCode.UNAVAILABLE)
-        })
-
-        assertEquals(listOf("original", "a"), result.attempts.map { it.instanceId.value })
-        assertEquals("a", result.actualAudioProviderId)
-        assertEquals(1, alternate.calls)
+    @Test fun unavailableAndRestrictedTracksStillAllowConfiguredProviderFallback() = runTest {
+        for (code in listOf(SourceErrorCode.UNAVAILABLE, SourceErrorCode.AUTH_REQUIRED,
+            SourceErrorCode.AUTH_EXPIRED, SourceErrorCode.PLAYBACK_RESTRICTED)) {
+            val origin = Provider("original", original)
+            val alternate = Provider("a", track("a"))
+            val result = resolver(listOf(origin, alternate)).resolve(original, "exhigh", originalResolver = {
+                throw SourceException(code)
+            })
+            assertEquals(listOf("original", "a"), result.attempts.map { it.instanceId.value })
+            assertEquals(code, result.attempts.first().error)
+            assertEquals("a", result.actualAudioProviderId)
+            assertEquals(1, alternate.calls)
+        }
     }
 
     @Test fun optInCanResolveAnAlternateRecordingWithinTheOriginalSource() = runTest {

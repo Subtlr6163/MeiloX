@@ -22,8 +22,8 @@
   <string name="track_action_add_playlist">プレイリストに追加</string>
   <string name="track_action_download">ダウンロード</string>
   <string name="track_action_delete">この曲を削除</string>
-  <string name="track_action_favorite">曲をお気に入りに追加</string>
-  <string name="track_action_unfavorite">曲をお気に入りから削除</string>
+  <string name="track_action_favorite">お気に入り</string>
+  <string name="track_action_unfavorite">お気に入り解除</string>
   <string name="track_action_copy_name">曲名をコピー</string>
   <string name="track_action_copy_id">曲の ID をコピー</string>
   <string name="artist_action_copy_name">アーティスト名をコピー</string>
@@ -137,6 +137,7 @@
   <string name="search_details_title">検索の詳細</string>
   <string name="search_bar_search">検索</string>
   <string name="navigation_back">戻る</string>
+  <string name="navigation_history_page">ページ %1$d</string>
   <string name="clear_search_query">検索を削除</string>
   <string name="search_submit">NetEase Cloud Music で検索</string>
   <string name="settings">設定</string>
@@ -204,30 +205,29 @@
   <string name="song_recognition">曲の認識</string>
   <string name="settings_application">アプリ</string>
   <string name="general_settings">一般</string>
-  <string name="general_appearance">外観</string>
   <string name="general_theme">テーマ</string>
   <string name="general_theme_system">システム</string>
   <string name="general_theme_light">ライト</string>
   <string name="general_theme_dark">ダーク</string>
-  <string name="general_theme_hint">システムがデバイスのライト/ダークの外観に自動で追従します。</string>
   <string name="general_startup_navigation">起動とナビゲーション</string>
   <string name="general_restore_last_tab">最後のタブから続行</string>
   <string name="general_restore_last_tab_description">起動後、最後に使用したメインタブに戻ります。</string>
   <string name="general_default_tab">起動時のデフォルトタブ</string>
-  <string name="general_clipboard">クリップボード</string>
-  <string name="general_recognize_clipboard">NetEase リンクを認識</string>
-  <string name="general_recognize_clipboard_description">起動後にクリップボードを 1 回読み取り、NetEase の曲や一緒に聴くの招待を開く前に確認します。</string>
+  <string name="general_music_links">NetEase Music のリンク</string>
+  <string name="general_open_links_by_default">リンクをデフォルトで開く</string>
+  <string name="general_link_settings_unavailable">システムのリンク設定を開けませんでした。</string>
+  <string name="general_recognize_clipboard">クリップボードのリンクを検出</string>
+  <string name="general_recognize_clipboard_description">起動時にクリップボードを一度だけ読み取り、リンクを開く前に確認します。</string>
   <string name="general_export_music_u">サインインセッションをコピー</string>
   <string name="general_export_music_u_description">現在のアカウントの MUSIC_U の値をクリップボードにコピーします。</string>
-  <string name="clipboard_song_title">NetEase の曲リンクが見つかりました</string>
-  <string name="clipboard_song_message">クリップボードの曲を Mei で開きますか？</string>
+  <string name="clipboard_link_title">音楽リンクが見つかりました</string>
+  <string name="clipboard_link_message">クリップボードのリンクを MeiloX で開きますか？</string>
   <string name="clipboard_listen_title">一緒に聴くの招待が見つかりました</string>
   <string name="clipboard_listen_message">参加する前に、クリップボードの招待を確認しますか？</string>
   <string name="clipboard_ignore">無視</string>
-  <string name="clipboard_open_song">曲を開く</string>
+  <string name="clipboard_open_link">リンクを開く</string>
   <string name="clipboard_view_invitation">招待を表示</string>
-  <string name="clipboard_song_not_found">NetEase からこの曲が返されませんでした。</string>
-  <string name="clipboard_open_failed">クリップボードのリンクを開けませんでした: %1$s</string>
+  <string name="external_link_open_failed">この音楽リンクを開けませんでした。</string>
   <string name="settings_extensions">拡張</string>
   <string name="settings_information">情報</string>
   <string name="settings_appearance">外観</string>
@@ -239,12 +239,10 @@
   <string name="appearance_bottom_floating_extra_spacing">下部のフローティングコントロールを上げる</string>
   <string name="appearance_bottom_floating_extra_spacing_value">%1$d dp</string>
   <string name="appearance_bottom_floating_extra_spacing_description">下部ナビゲーション、検索、ミニプレーヤーを画面の端から離します。</string>
-  <string name="appearance_dynamic_theme">曲に合わせた動的テーマカラー</string>
-  <string name="appearance_dynamic_theme_description">現在の曲のアートワークからアクセントカラーを動的に変更します。</string>
   <string name="appearance_colorful_detail_backgrounds">カラフルなページ背景</string>
   <string name="appearance_colorful_detail_backgrounds_description">プレイリスト、アルバム、ポッドキャスト、アーティストのページに適用されます。</string>
-  <string name="appearance_accent_color">アクセントカラー</string>
-  <string name="appearance_accent_dynamic">アートワーク</string>
+  <string name="appearance_theme_color">テーマカラー</string>
+  <string name="appearance_accent_dynamic">アートワークに合わせる</string>
   <string name="appearance_accent_default">デフォルト</string>
   <string name="appearance_accent_custom">カスタム</string>
   <string name="color_picker_grid">グリッド</string>
@@ -271,18 +269,15 @@
   <string name="appearance_render_scale">レンダリング解像度</string>
   <string name="appearance_beat_sensitivity">ビート感度</string>
   <string name="appearance_mesh_subdivision">メッシュの細分化</string>
-  <string name="appearance_static_mode">静的モード</string>
-  <string name="appearance_static_mode_description">省電力のため、遷移後に動きを停止します。</string>
   <string name="appearance_background_animation">背景アニメーション</string>
-  <string name="appearance_background_animation_description">流体背景のレンダリングを一時停止または再開します。</string>
+  <string name="appearance_background_follow_playback">再生に合わせる</string>
+  <string name="appearance_background_always_flow">常に動かす</string>
+  <string name="appearance_background_static">静止</string>
   <string name="appearance_lyrics">歌詞のタイポグラフィ</string>
   <string name="appearance_primary_weight">メイン歌詞の太さ</string>
   <string name="appearance_primary_size">メイン歌詞のサイズ</string>
   <string name="appearance_secondary_weight">翻訳歌詞の太さ</string>
   <string name="appearance_secondary_size">翻訳歌詞のサイズ</string>
-  <string name="appearance_diagnostics">診断</string>
-  <string name="appearance_player_debug">プレーヤーの診断</string>
-  <string name="appearance_player_debug_description">プレーヤーの追加デバッグ情報を表示します。</string>
   <string name="settings_content">コンテンツ</string>
   <string name="settings_playback">再生</string>
   <string name="settings_downloads">ダウンロード</string>
@@ -467,6 +462,9 @@
   <string name="app_tab_search">検索</string>
   <string name="library_page_songs">曲</string>
   <string name="library_page_playlists">プレイリスト</string>
+  <string name="library_page_artists">アーティスト</string>
+  <string name="library_followed_artists">フォロー中のアーティスト</string>
+  <string name="library_empty_followed_artists">フォロー中のアーティストはいません</string>
   <string name="library_page_podcasts">ポッドキャスト</string>
   <string name="library_page_downloads">ダウンロード</string>
   <string name="library_page_cloud">クラウド</string>
@@ -499,7 +497,6 @@
   <string name="lyrics_glow">フォーカス行のグロー</string>
   <string name="lyrics_lift">フォーカス行のリフト</string>
   <string name="lyrics_long_tone">長音の強調</string>
-  <string name="lyrics_auto_follow">歌詞の自動追従</string>
   <string name="search_type_song">曲</string>
   <string name="search_type_artist">アーティスト</string>
   <string name="search_type_album">アルバム</string>
@@ -565,6 +562,13 @@
   <string name="netease_mobile_login_activity_unavailable">このサインインシートを開き直して、再度お試しください。</string>
   <string name="netease_mobile_login_signing_in">サインイン中…</string>
   <string name="netease_mobile_login_submit">サインインと続行</string>
+  <string name="netease_phone_reuse_title">アカウントの確認</string>
+  <string name="netease_phone_reuse_subtitle">この携帯電話番号は携帯会社によって再利用された番号の可能性があり、以下のアカウントに連携されています。ご本人のアカウントか確認してください。</string>
+  <string name="netease_phone_reuse_registered_at">登録日：%1$s</string>
+  <string name="netease_phone_reuse_unknown_account">NetEase Cloud Music アカウント</string>
+  <string name="netease_phone_reuse_not_self_hint">ご本人のアカウントでない場合はサインインせず、公式の NetEase Cloud Music アプリで連携解除と新規登録を行ってください。</string>
+  <string name="netease_phone_reuse_confirm">本人のアカウントとしてサインイン</string>
+  <string name="netease_phone_reuse_decline">本人のアカウントではない</string>
   <string name="pc_qr_login">スキャンして Web / PC でサインイン</string>
   <string name="pc_qr_login_select_image">QR コード画像をスキャン</string>
   <string name="pc_qr_login_image_error">QR コード画像を読み取れませんでした。別の画像を選択してください。</string>
@@ -586,6 +590,7 @@
   <string name="pc_qr_login_flashlight">懐中電灯</string>
   <string name="pc_qr_login_invalid_qr">これは NetEase Cloud Music の Web サイトまたはデスクトップアプリのサインイン用 QR コードではありません</string>
   <string name="pc_qr_login_expired">QR コードの有効期限が切れています。PC で更新して、再度スキャンしてください。</string>
+  <string name="pc_qr_login_verification_required">公式アプリでセキュリティ認証を完了してから、新しい QR コードをスキャンしてください。</string>
   <string name="pc_qr_login_request_failed">NetEase Cloud Music に接続できませんでした。ネットワークを確認して再度お試しください。</string>
   <string name="pc_qr_login_cancel_failed">キャンセルを送信できませんでした。サインインは認証されておらず、QR コードは自動的に期限切れになります。</string>
   <string name="pc_qr_login_camera_error">カメラを開始できません</string>
@@ -702,9 +707,8 @@
   <string name="content_cloud_music_description">NetEase のクラウドライブラリ、アップロードとクオータ</string>
   <string name="content_history">再生履歴</string>
   <string name="content_history_description">ローカルとアカウントの再生履歴</string>
-  <string name="content_tab_bar">タブバー</string>
-  <string name="content_tab_order_hint">トップレベルのリキッドガラスタブとして表示する任意のモジュールを選択し、中央のタブを並べ替えます。ホームは常に最初、設定は常に最後で、検索は別のガラスコントロールです。</string>
-  <string name="content_tab_order">タブの順序</string>
+  <string name="content_navigation_bar">ナビゲーションバー</string>
+  <string name="content_tab_order_hint">スイッチでタブの表示を切り替え、右側のハンドルをドラッグして並べ替えます。ホームは先頭、設定は任意のタブの後に固定されます。</string>
   <string name="move_up">上に移動</string>
   <string name="move_down">下に移動</string>
   <string name="reorder_drag_handle">ドラッグして並べ替え</string>
@@ -712,6 +716,10 @@
   <string name="source_order_after_original">元の音源で再生できないときの順序</string>
   <string name="source_order_when_enabled">自動切り替えをオンにしたときの順序</string>
   <string name="source_playback_permission_denied">音源の設定でネットワーク権限を確認してから、もう一度再生してください。</string>
+  <string name="source_playback_login_required">曲全体を再生するには、%1$s にログインしてください。</string>
+  <string name="source_playback_login_expired">%1$s のログイン期限が切れました。もう一度ログインしてください。</string>
+  <string name="source_playback_verification_required">%1$s でアカウントの認証を完了してください。</string>
+  <string name="source_playback_restricted">現在のアカウントでは、%1$s でこの曲を最後まで再生できません。</string>
   <string name="source_allow_alternate_versions">再生できない曲の別バージョンを再生</string>
   <string name="source_allow_alternate_versions_detail">同じアーティストのライブ版、アコースティック版、リマスター版を探します。</string>
   <string name="source_playing_alternate_version">別バージョンを再生中</string>
@@ -870,8 +878,9 @@
   <string name="artist_all_albums">すべてのアルバム</string>
   <string name="artist_albums_empty">利用できるアルバムはありません</string>
   <string name="lyric_selection_title">歌詞のソース</string>
+  <string name="lyric_selection_track_title">曲名</string>
+  <string name="lyric_selection_track_artist">アーティスト</string>
   <string name="lyric_selection_close">歌詞のソースを閉じる</string>
-  <string name="lyric_selection_best_match">ベストマッチ</string>
   <string name="lyric_selection_source_netease">NetEase Cloud Music</string>
   <string name="lyric_selection_source_qq">QQ Music</string>
   <string name="lyric_selection_source_am">Apple Music</string>
@@ -990,6 +999,7 @@
   <string name="musician_podcaster">ポッドキャストの作成者</string>
   <string name="musician_creator">コンテンツの作成者</string>
   <string name="landscape_player_not_playing">再生していません</string>
+  <string name="mini_player_restoring">読み込み中</string>
   <string name="show_sidebar">サイドバーを表示</string>
   <string name="hide_sidebar">ステータスバーを非表示</string>
   <!-- values/appearance_options.xml -->
@@ -997,6 +1007,7 @@
   <string name="appearance_horizontal_safe_area">左右のセーフエリア</string>
   <string name="appearance_fixed_bottom_bar">タブバーを展開したままにする</string>
   <string name="appearance_fixed_bottom_bar_description">スクロール中も下部タブを展開したままにします。</string>
+  <string name="appearance_merge_navigation_search">検索をナビゲーションバーに統合</string>
   <string name="appearance_liquid_glass">Liquid Glass</string>
   <string name="appearance_liquid_glass_description">光の屈折と流体ガラスの効果を使用します。オフにするとすりガラスになります。</string>
   <string name="appearance_glass_hdr_effects">Liquid Glass HDR エフェクト (実験的)</string>
@@ -1041,7 +1052,7 @@
   <string name="album_subscription_load_failed">アルバムの購読を確認できませんでした。タップして再試行してください。</string>
   <string name="album_subscription_updating">更新中…</string>
   <!-- values/listening_statistics.xml -->
-  <string name="listening_account_level_summary">Lv.%1$d · %2$s 曲を視聴済み</string>
+  <string name="listening_account_song_count">%1$s 曲を視聴済み</string>
   <string name="listening_cumulative_songs">視聴した曲</string>
   <string name="listening_song_count">%1$s 曲</string>
   <string name="listening_account_total_context">この NetEase アカウントの全期間の合計</string>
@@ -1089,8 +1100,6 @@
   <string name="local_library_downloaded">ダウンロード済み</string>
   <!-- values/lyric_versions.xml -->
   <string name="lyric_version_word">単語ごと</string>
-  <string name="lyric_version_line">行ごと</string>
-  <string name="lyric_version_ttml">TTML</string>
   <string name="lyric_version_selected">選択中の歌詞のバージョン</string>
   <!-- values/lyricon.xml -->
   <string-array name="lyricon_module_tags">
@@ -1242,6 +1251,8 @@
     <string name="source_unsupported_error">この音源はこの機能に対応していません。</string>
     <string name="source_missing_error">音源が無効か、インストールされていません。</string>
     <string name="source_no_audio_error">再生できる音声がありません。</string>
+    <string name="source_action_failed">操作に失敗しました</string>
+    <string name="source_save_failed">変更を保存できませんでした。しばらくしてからもう一度お試しください。</string>
     <string name="source_ambiguous_error">一致する曲を選んでください。</string>
     <string name="source_invalid_error">プラグインの形式、権限、または応答が無効です。</string>
     <string name="source_generic_error">音源の設定とネットワーク接続を確認して、もう一度お試しください。</string>
@@ -1294,6 +1305,7 @@
     <string name="widget_remove_favorite">お気に入りから削除</string>
     <string name="widget_daily">デイリーミックス</string>
     <string name="widget_favorites">お気に入り</string>
+    <string name="library_liked_playlist_title">お気に入りの曲</string>
     <string name="widget_player_description">ホーム画面で再生、一時停止、曲送り、お気に入りへの追加ができます。</string>
     <string name="widget_recent_description">履歴から最近聴いた曲を再生できます。</string>
     <string name="widget_lyrics_description">再生中の曲の歌詞を表示します。</string>

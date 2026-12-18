@@ -1,21 +1,14 @@
 package com.ljyh.mei.ui.screen.setting
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,28 +17,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.ljyh.mei.R
-import com.ljyh.mei.constants.AppAppearance
-import com.ljyh.mei.constants.AppAppearanceKey
 import com.ljyh.mei.constants.RecognizeClipboardLinksKey
-import com.ljyh.mei.ui.component.MeiloXSwitch
 import com.ljyh.mei.ui.screen.Screen
 import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
-import io.github.neoruaa.glasmio.ui.GlasmioPopUpButton
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonRole
 import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
 import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
-import io.github.neoruaa.glasmio.icons.SfIcon
-import io.github.neoruaa.glasmio.icons.SfSymbol
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
-import com.ljyh.mei.utils.rememberEnumPreference
 import com.ljyh.mei.utils.rememberPreference
 import com.ljyh.mei.utils.setClipboard
 import com.ljyh.mei.data.network.NeteaseSessionType
@@ -61,7 +44,6 @@ fun GeneralSettings() {
     val navController = LocalNavController.current
     val context = LocalContext.current
     val insets = LocalPlayerAwareWindowInsets.current.asPaddingValues()
-    val (appearance, setAppearance) = rememberEnumPreference(AppAppearanceKey, AppAppearance.System)
     val (recognizeClipboard, setRecognizeClipboard) = rememberPreference(RecognizeClipboardLinksKey, false)
     val profileViewModel: com.ljyh.mei.ui.screen.source.SourceProfileViewModel = androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel(LocalActivity.current as ComponentActivity)
     val profile by profileViewModel.state.collectAsState()
@@ -97,28 +79,6 @@ fun GeneralSettings() {
         bottomPadding = insets.calculateBottomPadding(),
     ) {
         item {
-            SettingsGroup(stringResource(R.string.general_appearance)) {
-                GeneralChoice(
-                    title = stringResource(R.string.general_theme),
-                    systemName = when (appearance) {
-                        AppAppearance.System -> "circle.lefthalf.filled"
-                        AppAppearance.Light -> "sun.max.fill"
-                        AppAppearance.Dark -> "moon.fill"
-                    },
-                    selected = appearance,
-                    values = AppAppearance.entries,
-                    valueLabel = { themeLabel(it) },
-                    onSelected = setAppearance,
-                )
-                Text(
-                    stringResource(R.string.general_theme_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(14.dp),
-                )
-            }
-        }
-        item {
             SettingsGroup(stringResource(R.string.settings_application)) {
                 GlasmioListRow(
                     title = stringResource(R.string.source_management),
@@ -133,7 +93,12 @@ fun GeneralSettings() {
             }
         }
         item {
-            SettingsGroup(stringResource(R.string.general_clipboard)) {
+            SettingsGroup(stringResource(R.string.general_music_links)) {
+                GlasmioListRow(
+                    title = stringResource(R.string.general_open_links_by_default),
+                    systemName = "link",
+                    onClick = { openLinkSettings(context) },
+                )
                 GeneralToggle(R.string.general_recognize_clipboard, R.string.general_recognize_clipboard_description, "document.on.clipboard", recognizeClipboard, setRecognizeClipboard)
             }
         }
@@ -199,6 +164,14 @@ fun GeneralSettings() {
     )
 }
 
+private fun openLinkSettings(context: Context) {
+    val app = Uri.fromParts("package", context.packageName, null)
+    for (action in listOf(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)) {
+        if (runCatching { context.startActivity(Intent(action, app)) }.isSuccess) return
+    }
+    Toast.makeText(context, R.string.general_link_settings_unavailable, Toast.LENGTH_SHORT).show()
+}
+
 @Composable
 internal fun NeteaseLogoutConfirmation(title: String, onDismiss: () -> Unit, onConfirm: () -> Unit, visible: Boolean = true) {
     GlasmioAlertDialog(
@@ -228,52 +201,10 @@ private fun GeneralToggle(
     systemName: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-) {
-    SettingsCard(Modifier.fillMaxWidth(), onClick = { onCheckedChange(!checked) }) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            SfIcon(systemName, null)
-            Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
-                Text(stringResource(titleRes))
-                Text(stringResource(descriptionRes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            MeiloXSwitch(checked, onCheckedChange)
-        }
-    }
-}
-
-@Composable
-private fun <T> GeneralChoice(
-    title: String,
-    systemName: String,
-    selected: T,
-    values: List<T>,
-    valueLabel: @Composable (T) -> String,
-    onSelected: (T) -> Unit,
-    enabled: Boolean = true,
-) {
-    SettingsCard(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SfIcon(systemName, null)
-            Text(title, modifier = Modifier.weight(1f).padding(horizontal = 13.dp, vertical = 14.dp))
-            GlasmioPopUpButton(
-                selected = selected,
-                items = values,
-                onSelected = onSelected,
-                label = valueLabel,
-                enabled = enabled,
-            )
-        }
-    }
-}
-
-@Composable
-private fun themeLabel(appearance: AppAppearance): String = stringResource(
-    when (appearance) {
-        AppAppearance.System -> R.string.general_theme_system
-        AppAppearance.Light -> R.string.general_theme_light
-        AppAppearance.Dark -> R.string.general_theme_dark
-    },
+) = SettingsToggleRow(
+    title = stringResource(titleRes),
+    symbol = systemName,
+    description = stringResource(descriptionRes),
+    checked = checked,
+    onCheckedChange = onCheckedChange,
 )

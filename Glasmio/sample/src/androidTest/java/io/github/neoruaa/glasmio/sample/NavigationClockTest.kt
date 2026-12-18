@@ -1,17 +1,23 @@
 package io.github.neoruaa.glasmio.sample
 
+import android.content.res.Configuration
+import android.view.WindowInsets as AndroidWindowInsets
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -20,8 +26,10 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.view.WindowCompat
 import androidx.navigation3.runtime.NavEntry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.neoruaa.glasmio.core.*
@@ -37,6 +45,157 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class NavigationClockTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun leadingPageTitleUsesTheHorizontalLayoutSideMargin() {
+        var shortLandscapeWindow by mutableStateOf(false)
+        val motion = GlasmioNavHeaderMotion("root")
+        rule.setContent {
+            val configuration = Configuration(LocalConfiguration.current).apply {
+                screenWidthDp = if (shortLandscapeWindow) 800 else 360
+                screenHeightDp = if (shortLandscapeWindow) 360 else 800
+            }
+            CompositionLocalProvider(
+                LocalConfiguration provides configuration,
+                LocalLayoutDirection provides LayoutDirection.Ltr,
+            ) {
+                GlasmioTheme(appearance = GlassAppearance(reduceTransparency = true)) {
+                    GlasmioNavigationScaffold(
+                        motion = motion,
+                        header = { GlasmioHeaderSpec("Page Title") },
+                        modifier = Modifier.testTag("page-title-viewport"),
+                    ) { GlasmioPageTitle("root") }
+                }
+            }
+        }
+
+        for ((landscape, margin) in listOf(false to 16.dp, true to 36.dp)) {
+            rule.runOnIdle { shortLandscapeWindow = landscape }
+            val viewport = rule.onNodeWithTag("page-title-viewport").fetchSemanticsNode().boundsInRoot
+            val title = rule.onNodeWithText("Page Title").fetchSemanticsNode().boundsInRoot
+            assertEquals(with(rule.density) { margin.roundToPx().toFloat() }, title.left - viewport.left, 1f)
+        }
+    }
+
+    @Test fun adaptiveSystemBarVisibilityControlsTheNavigationMargins() {
+        val decorView = rule.runOnUiThread { rule.activity.window.decorView }
+        val statusBars = AndroidWindowInsets.Type.statusBars()
+        val navigationBars = AndroidWindowInsets.Type.navigationBars()
+        val displayCutout = AndroidWindowInsets.Type.displayCutout()
+        var heightDp by mutableIntStateOf(960)
+        var hideStatusBar by mutableStateOf(true)
+        val horizontalToolbarTops = mutableListOf<Dp>()
+        var bottomPadding = Dp.Unspecified
+
+        fun awaitBarVisibility(type: Int, visible: Boolean) {
+            rule.waitUntil(5_000) {
+                rule.runOnUiThread { decorView.rootWindowInsets?.isVisible(type) == visible }
+            }
+        }
+
+        rule.runOnUiThread {
+            WindowCompat.setDecorFitsSystemWindows(rule.activity.window, false)
+            decorView.windowInsetsController?.show(statusBars or navigationBars)
+        }
+        rule.setContent {
+            val configuration = Configuration(LocalConfiguration.current).apply {
+                screenWidthDp = 915
+                screenHeightDp = heightDp
+            }
+            CompositionLocalProvider(LocalConfiguration provides configuration) {
+                GlasmioTheme(appearance = GlassAppearance(reduceTransparency = true)) {
+                    GlasmioAdaptiveNavigationScaffold(
+                        state = rememberGlasmioAdaptiveNavigationState(),
+                        sidebar = {},
+                        hideStatusBarInHorizontalLayout = hideStatusBar,
+                    ) {
+                        val bottomInsets = WindowInsets.navigationBars
+                            .union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom))
+                        val margin = glasmioNavigationBarBottomMargin(bottomInsets)
+                        val total = margin + bottomInsets.asPaddingValues().calculateBottomPadding()
+                        GlasmioNavigationScaffold(
+                            motion = remember { GlasmioNavHeaderMotion("root") },
+                            header = {
+                                GlasmioHeaderSpec(
+                                    "Page Title",
+                                    leading = listOf(GlasmioHeaderGroup("leading", listOf(
+                                        GlasmioHeaderAction("leading", "leading", "Leading action", {}) { Text("L") },
+                                    ))),
+                                    trailing = listOf(GlasmioHeaderGroup("trailing", listOf(
+                                        GlasmioHeaderAction("trailing", "trailing", "Trailing action", {}) { Text("R") },
+                                    ))),
+                                )
+                            },
+                        ) { padding ->
+                            val recordToolbarTop = heightDp == 599 && hideStatusBar
+                            SideEffect {
+                                if (recordToolbarTop) horizontalToolbarTops += padding.calculateTopPadding() - 72.dp
+                                bottomPadding = total
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val density = rule.density
+        val minimumToolbarTop = with(density) { 12.dp.roundToPx() }
+        val minimumBarBottom = with(density) { 20.dp.roundToPx() }
+        fun awaitBottomPadding() {
+            rule.waitUntil(5_000) {
+                rule.runOnUiThread {
+                    val systemBottom = requireNotNull(decorView.rootWindowInsets)
+                        .getInsets(navigationBars or displayCutout).bottom
+                    with(density) { bottomPadding.roundToPx() } == maxOf(minimumBarBottom, systemBottom)
+                }
+            }
+        }
+        awaitBarVisibility(statusBars, true)
+        awaitBarVisibility(navigationBars, true)
+        awaitBottomPadding()
+
+        rule.runOnIdle { heightDp = 599 }
+        awaitBarVisibility(statusBars, false)
+        awaitBottomPadding()
+        rule.runOnIdle {
+            val insets = requireNotNull(decorView.rootWindowInsets)
+            assertTrue(insets.isVisible(navigationBars))
+            assertTrue("The horizontal header should be laid out during the transition", horizontalToolbarTops.isNotEmpty())
+            assertTrue("The horizontal header must reserve its margin before the status bar is hidden",
+                horizontalToolbarTops.all { with(density) { it.roundToPx() } >= minimumToolbarTop })
+        }
+        rule.waitUntil(5_000) {
+            val expectedTop = rule.runOnUiThread {
+                val insets = requireNotNull(decorView.rootWindowInsets)
+                val hardwareTop = insets.getInsets(AndroidWindowInsets.Type.captionBar() or displayCutout).top
+                maxOf(minimumToolbarTop, hardwareTop) + with(density) { 9.dp.roundToPx() }
+            }
+            listOf("Leading action", "Trailing action").all { description ->
+                val button = rule.onAllNodesWithContentDescription(description)
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).singleOrNull()
+                button != null && kotlin.math.abs(button.boundsInRoot.top - expectedTop) <= 1f
+            }
+        }
+
+        rule.runOnIdle { hideStatusBar = false }
+        awaitBarVisibility(statusBars, true)
+        rule.runOnIdle { hideStatusBar = true }
+        awaitBarVisibility(statusBars, false)
+
+        rule.runOnUiThread { decorView.windowInsetsController?.hide(navigationBars) }
+        try {
+            awaitBarVisibility(navigationBars, false)
+            for (height in listOf(599, 960)) {
+                rule.runOnIdle { heightDp = height }
+                awaitBottomPadding()
+            }
+            awaitBarVisibility(statusBars, true)
+        } finally {
+            rule.runOnUiThread { decorView.windowInsetsController?.show(navigationBars) }
+        }
+
+        rule.runOnIdle { heightDp = 600 }
+        awaitBarVisibility(statusBars, true)
+    }
 
     @Test fun backClosesOnlyASidebarThatOverlaysTheMeasuredPage() {
         lateinit var navigation: GlasmioAdaptiveNavigationState
@@ -294,6 +453,64 @@ class NavigationClockTest {
             }
         } finally {
             rule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun hidingARetainedTabCancelsItsDragAndKeepsItsScrollPosition() {
+        val stack = mutableStateListOf("Home")
+        val motion = GlasmioNavHeaderMotion("Home")
+        lateinit var list: LazyListState
+        rule.setContent {
+            GlasmioTheme(appearance = GlassAppearance(reduceTransparency = true)) {
+                GlasmioNavDisplay(
+                    stack, motion, retainedTabKeys = setOf("Home", "Library"),
+                    entryProvider = { key ->
+                        NavEntry(key, contentKey = key) {
+                            if (key == "Home") {
+                                list = rememberLazyListState()
+                                GlasmioPageBody(contentPadding = PaddingValues(0.dp), scrollBarState = list) {
+                                    LazyColumn(Modifier.fillMaxSize().testTag("home-list"), state = list) {
+                                        items(100) { Spacer(Modifier.height(56.dp)) }
+                                    }
+                                }
+                            } else Box(Modifier.fillMaxSize())
+                        }
+                    },
+                )
+            }
+        }
+
+        val home = rule.onNodeWithTag("home-list")
+        for (destination in listOf("Library", "Detail")) {
+            if (destination == "Library") {
+                home.performTouchInput {
+                    down(center)
+                    moveBy(Offset(0f, -height * .25f))
+                }
+            } else {
+                home.performScrollToIndex(10)
+                rule.mainClock.advanceTimeBy(32)
+                val thumb = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+                val grab = thumb.fetchSemanticsNode().boundsInRoot.center - home.fetchSemanticsNode().boundsInRoot.topLeft
+                home.performTouchInput { down(grab) }
+            }
+            val position = rule.runOnIdle {
+                assertTrue(list.isScrollInProgress)
+                assertTrue(list.canScrollBackward && list.canScrollForward)
+                stack.add(destination)
+                list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+            }
+            rule.waitForIdle()
+            rule.onRoot().performTouchInput { up() }
+            rule.runOnIdle {
+                assertFalse("A hidden tab must release the drag", list.isScrollInProgress)
+                stack.removeAt(stack.lastIndex)
+            }
+            home.assertIsDisplayed()
+            rule.runOnIdle { assertEquals(position, list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset) }
+            home.performTouchInput { swipeUp() }
+            rule.runOnIdle { assertTrue(list.firstVisibleItemIndex > position.first) }
+            home.performScrollToIndex(0)
         }
     }
 

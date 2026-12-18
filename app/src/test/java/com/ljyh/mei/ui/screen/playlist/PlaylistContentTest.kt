@@ -15,6 +15,7 @@ import com.google.gson.Gson
 import com.ljyh.mei.data.model.MediaMetadata
 import com.ljyh.mei.data.model.room.SourceTrackSearchIndex
 import com.ljyh.mei.di.dao.SourceTrackSearchIndexDao
+import com.ljyh.mei.playback.queue.SourceContentQueue
 import com.ljyh.mei.utils.playlistCoverWithoutOverlays
 import com.ljyh.mei.data.model.PlaylistDetail
 import com.ljyh.mei.data.model.PlaylistOrderChangedException
@@ -250,7 +251,9 @@ class PlaylistContentTest {
             runCurrent()
             assertEquals(listOf(track), likedTracks)
             assertTrue(addedTracks.isEmpty())
-            assertEquals(1L, router.trackLikeRevision.value)
+            val likeRevision = router.trackLikeRevision.value
+            assertEquals(1L, likeRevision.sequence)
+            assertEquals(track, likeRevision.track)
 
             model.addTrackToPlaylist(created.ref, track) { successes++ }
             runCurrent()
@@ -935,6 +938,17 @@ class PlaylistContentTest {
                 assertEquals(listOf(0, 30), provider.pageRequests.map { it.offset })
                 assertEquals(provider.tracks.take(60).map { it.ref }, model.state.value.items.map { it.ref })
                 assertTrue(model.state.value.hasMore)
+                val visible = provider.tracks.take(30)
+                val queue = model.pagedQueue(request, visible, 4, "Songs") as SourceContentQueue
+                assertEquals(4, queue.startIndex)
+                assertEquals(provider.tracks.take(60), queue.loadedTracks())
+                assertNull(model.pagedQueue(request, visible.reversed(), 4, "Songs"))
+                assertNull(model.pagedQueue(request, visible, 30, "Songs"))
+                if (request is SourceContentRequest.Library) {
+                    val filtered = model.filteredLibraryQueue(visible.filter { "1" in it.title }, 1, "Songs", "1") as SourceContentQueue
+                    assertEquals(provider.tracks.take(60).filter { "1" in it.title }, filtered.loadedTracks())
+                    assertEquals(1, filtered.startIndex)
+                }
             }
         } finally {
             try { model.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
@@ -995,6 +1009,25 @@ class PlaylistContentTest {
             runCurrent()
             assertTrue(runCatching { current.detailTracks(ref, pageSize = 100) }.isFailure)
             assertEquals(130, cache.entries.size)
+            current.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+
+            current = model()
+            val request = SourceContentRequest.Detail(ref)
+            current.open(request)
+            val restored = current.state.first { !it.loading && it.error != null }
+            assertEquals(SourceErrorCode.NETWORK, restored.error)
+            val visible = restored.items.filterIsInstance<SourceItem.TrackItem>().map { it.track }
+            assertEquals(provider.tracks.take(130), visible)
+            for (index in listOf(0, visible.lastIndex)) {
+                val queue = current.pagedQueue(request, visible, index, restored.title) as SourceContentQueue
+                try {
+                    assertEquals(index, queue.startIndex)
+                    assertEquals(visible, queue.loadedTracks())
+                    assertEquals(PageRequest(offset = visible.size), queue.nextPageRequest())
+                } finally {
+                    queue.release()
+                }
+            }
             current.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
 
             provider.failingTrackId = null

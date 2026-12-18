@@ -166,6 +166,8 @@ class NetEaseScriptInstrumentedTest {
             return invocation.result
         }
         withTimeout(90_000) {
+            val shared = invoke("links.resolve", """{"url":"https://y.music.163.com/m/song?id=3334010915&uct2=abc%2F%3D%3D"}""", emptyList())
+            assertEquals(json("""{"providerId":"netease","type":"track","contentId":"3334010915"}"""), shared.asJsonObject["contentRef"])
             val song = """{"id":42,"name":"Fixture song","ar":[{"id":8,"name":"Fixture artist"}],"al":{"id":9,"name":"Fixture album"},"dt":180000}"""
             val track = parser.track(invoke("catalog.track", """{"trackId":"42"}""", listOf("""{"code":200,"songs":[$song]}""")).asJsonObject)
             assertEquals(TrackRef("netease", "42"), track.ref)
@@ -239,6 +241,7 @@ class NetEaseScriptInstrumentedTest {
             JSONObject().put("hashFunc", algorithm).put("sid", "fixture").put("minTime", 0).put("maxTime", 1000).put("args", args))))
         val sequential = solve("SEQ_HASHCASH", JSONObject().put("puzzle", "fixture").put("target", "f".repeat(64)))
         val n = sequential.values.getValue("n") as Long
+        assertEquals(MessageDigest.getInstance("SHA-256").digest("fixture$n".toByteArray()).toHex(), sequential.values["pow"])
         assertEquals((1L..n).minOf { MessageDigest.getInstance("SHA-256").digest("fixture$it".toByteArray()).toHex() }, sequential.values["pow"])
         val recursive = solve("RECUR_HASHCASH", JSONObject().put("puzzle", "fixture").put("target", "f".repeat(64)))
         assertEquals(MessageDigest.getInstance("SHA-256").digest(("fixture" + recursive.values.getValue("n1")).toByteArray()).toHex(), recursive.values["pow"])
@@ -385,6 +388,26 @@ class NetEaseScriptInstrumentedTest {
             assertTrue("Read-only validation must retain source configuration", configuration == app.sourcePlugins.configuration(id))
             assertTrue("Read-only validation must retain the host account and preferences", preferences == context.dataStore.data.first())
         }
+    }
+
+    @Test fun explicitlyEnabledNativeSdkWatchManProducesSecurityHeaders() = runBlocking {
+        assumeTrue(
+            "Enable live WatchMan validation explicitly with neteaseWatchManLive=true",
+            InstrumentationRegistry.getArguments().getString("neteaseWatchManLive") == "true",
+        )
+        val proof = SourceNativeSdk.call(
+            context = context,
+            name = "netease.securityHeaders",
+            arguments = JsonObject(),
+            config = mapOf("sdkInstance" to "watchman-live-${java.util.UUID.randomUUID()}"),
+            isActive = { true },
+        ).asJsonObject
+        assertTrue(proof["ydDeviceToken"].asString.isNotBlank())
+        assertTrue(proof["checkToken"].asString.isNotBlank())
+        assertTrue(proof["headerAntiCheatToken"].asString.isNotBlank())
+        val cookies = proof.getAsJsonObject("securityCookies")
+        assertTrue(cookies["nmcid"].asString.isNotBlank())
+        assertTrue(cookies["nmdi"].asString.isNotBlank())
     }
 
     private fun bundledSource(): Pair<PluginManifest, String> {

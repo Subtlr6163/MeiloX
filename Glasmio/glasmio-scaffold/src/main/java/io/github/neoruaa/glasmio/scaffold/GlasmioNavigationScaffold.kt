@@ -97,6 +97,8 @@ data class GlasmioHeaderAction(
     val menuAnchor: GlasmioMenuAnchorState? = null,
     /** Optional symbol fallback for consumers that represent this action without its content. */
     val overflowSystemName: String? = null,
+    /** Separate hold action. Menu anchors default to [onClick] for holds. */
+    val onLongClick: (() -> Unit)? = null,
     val content: @Composable () -> Unit,
 )
 
@@ -152,8 +154,8 @@ private fun overflowItems(
 
 private data class HeaderEndpointKey(val group: Any, val actions: List<LayerKey>)
 private fun endpointKeys(groups: List<GlasmioHeaderGroup>): List<HeaderEndpointKey> =
-    groups.filter { it.actions.isNotEmpty() }.map { group ->
-        HeaderEndpointKey(group.key, group.actions.map { LayerKey(it.key, it.visualKey) })
+    groups.mapNotNull { group ->
+        if (group.actions.isEmpty()) null else HeaderEndpointKey(group.key, group.actions.map { LayerKey(it.key, it.visualKey) })
     }
 
 private data class PageTitleSpec(
@@ -212,6 +214,11 @@ private class PageTitleRegistry {
 
 private val LocalPageTitles = staticCompositionLocalOf<PageTitleRegistry?> { null }
 
+@Composable
+private fun navigationHeaderHorizontalMargin(): Dp =
+    if (usesHorizontalNavigationBar()) GlasmioAdaptiveNavigationDefaults.HorizontalLayoutSideMargin
+    else IosPageHorizontalPadding
+
 /**
  * Place after a page's body inside its navigation entry. The title follows that page's transform,
  * while its space is reserved from that entry's measured button endpoints, not the shared morph.
@@ -251,10 +258,11 @@ fun GlasmioPageTitle(entryKey: Any, modifier: Modifier = Modifier) {
         }
     }
     val colors = spec.colors ?: LocalGlassColors.current
+    val horizontalMargin = navigationHeaderHorizontalMargin()
     CompositionLocalProvider(LocalGlassColors provides colors, LocalContentColor provides colors.content) {
         BoxWithConstraints(modifier.fillMaxWidth().glasmioAdaptiveContent()
             .windowInsetsPadding(WindowInsets.glasmioPageHeaderInsets)
-            .height(GlasmioToolbarDefaults.Height).padding(horizontal = IosPageHorizontalPadding)) {
+            .height(GlasmioToolbarDefaults.Height).padding(horizontal = horizontalMargin)) {
             val availableWidthPx = with(density) { maxWidth.toPx() }
             val safeStartPx = with(density) { (leading.toDp() + if (leading > 0) 8.dp else 0.dp).toPx() }
             val safeEndPx = with(density) { (trailing.toDp() + if (trailing > 0) 8.dp else 0.dp).toPx() }
@@ -581,13 +589,41 @@ fun GlasmioPageBody(
     background: (@Composable BoxScope.() -> Unit)? = null,
     reverseScrolling: Boolean = false,
     content: @Composable BoxScope.(PaddingValues) -> Unit,
+) = GlasmioPageBody(
+    contentPadding = contentPadding,
+    scrollBarState = scrollBarState,
+    topBarBlurProgress = topBarBlurProgress,
+    modifier = modifier,
+    backgroundColor = backgroundColor,
+    backgroundBrush = backgroundBrush,
+    backdrop = backdrop,
+    background = background,
+    reverseScrolling = reverseScrolling,
+    showScrollBar = true,
+    content = content,
+)
+
+/** The page owns the indicator for [scrollBarState]. Set [showScrollBar] to false to hide it even in a nested [GlasmioListPage] using the same state. */
+@Composable
+fun GlasmioPageBody(
+    contentPadding: PaddingValues,
+    scrollBarState: ScrollableState?,
+    topBarBlurProgress: () -> Float = { 0f },
+    modifier: Modifier = Modifier,
+    backgroundColor: Color = LocalGlassColors.current.groupedBackground,
+    backgroundBrush: Brush? = null,
+    backdrop: LayerBackdrop? = null,
+    background: (@Composable BoxScope.() -> Unit)? = null,
+    reverseScrolling: Boolean = false,
+    showScrollBar: Boolean,
+    content: @Composable BoxScope.(PaddingValues) -> Unit,
 ) {
     val enclosingScrollBar = LocalPageScrollBarState.current
     val appearance = LocalGlassAppearance.current
     val headerTop = WindowInsets.glasmioPageHeaderInsets.asPaddingValues().calculateTopPadding()
     val headerHeight = headerTop + 62.dp
     val blurActive by remember(topBarBlurProgress) {
-        derivedStateOf { topBarBlurProgress().coerceIn(0f, 1f) > 0f }
+        derivedStateOf { topBarBlurProgress() > 0f }
     }
     val pageBackdrop = backdrop ?: rememberLayerBackdrop()
     // Only the page-owned capture is private to the scroll-edge blur; cap its height to the blur band + support.
@@ -628,7 +664,7 @@ fun GlasmioPageBody(
                     Modifier.graphicsLayer { alpha = topBarBlurProgress().coerceIn(0f, 1f) }.background(backgroundColor.copy(alpha = 1f))
                 }),
         )
-        if (scrollBarState != null && scrollBarState !== enclosingScrollBar) {
+        if (showScrollBar && scrollBarState != null && scrollBarState !== enclosingScrollBar) {
             PageScrollBar(scrollBarState, contentPadding, reverseScrolling)
         }
     }
@@ -702,29 +738,36 @@ private fun GlasmioNavigationHeader(
     val displayTargetTrailing = overflowSourceGroups(target.trailing, "trailing", trailingOverflow, overflowEnabled)
     val density = LocalDensity.current
     val searchGroups = (owner.leading + owner.trailing).filter { it.search != null }
+    val searchStates = searchGroups.mapNotNull { it.search }
     var searchOrigin by remember { mutableStateOf<Offset?>(null) }
-    val searchVisible by remember(searchGroups.map { it.search }) {
-        derivedStateOf { searchGroups.any { it.search!!.configuration.value.active || it.search.progress.value > 0f } }
+    val searchVisible by remember(searchStates) {
+        derivedStateOf { searchStates.any { it.configuration.value.active || it.progress.value > 0f } }
     }
+    val horizontalMargin = if (hasTopBar) IosPageHorizontalPadding else navigationHeaderHorizontalMargin()
+    val searchHeight = LocalGlassDimensions.current.iconButtonSize
     // Retained groups are disposed only after their own tracks settle, not when the body ends.
     CompositionLocalProvider(LocalContentColor provides LocalGlassColors.current.content) {
-        Box(modifier.height(if (searchVisible) GlasmioAdaptiveNavigationDefaults.SearchTopPadding + 48.dp else GlasmioToolbarDefaults.Height)
-            .padding(horizontal = IosPageHorizontalPadding)
+        Box(modifier.height(if (searchVisible) GlasmioAdaptiveNavigationDefaults.SearchTopPadding + searchHeight else GlasmioToolbarDefaults.Height)
+            .padding(horizontal = horizontalMargin)
             .onGloballyPositioned { searchOrigin = it.positionInWindow() }) {
             Box(Modifier.fillMaxWidth().height(GlasmioToolbarDefaults.Height)) {
-                HeaderSide(displaySourceLeading, displayTargetLeading,
-                    if (owner === source) displaySourceLeading else displayTargetLeading,
-                    retainedLeading, progress, tracking,
-                    Modifier.align(Alignment.CenterStart), leading = true) { old, new ->
-                    titles.publish(frame.fromEntryKey, true, source.leading, overflowEnabled, old, density)
-                    titles.publish(frame.toEntryKey, true, target.leading, overflowEnabled, new, density)
+                CompositionLocalProvider(LocalGlasmioTopBarAnchorSide provides Alignment.Start) {
+                    HeaderSide(displaySourceLeading, displayTargetLeading,
+                        if (owner === source) displaySourceLeading else displayTargetLeading,
+                        retainedLeading, progress, tracking,
+                        Modifier.align(Alignment.CenterStart), leading = true) { old, new ->
+                        titles.publish(frame.fromEntryKey, true, source.leading, overflowEnabled, old, density)
+                        titles.publish(frame.toEntryKey, true, target.leading, overflowEnabled, new, density)
+                    }
                 }
-                HeaderSide(displaySourceTrailing, displayTargetTrailing,
-                    if (owner === source) displaySourceTrailing else displayTargetTrailing,
-                    retainedTrailing, progress, tracking,
-                    Modifier.align(Alignment.CenterEnd), leading = false) { old, new ->
-                    titles.publish(frame.fromEntryKey, false, source.trailing, overflowEnabled, old, density)
-                    titles.publish(frame.toEntryKey, false, target.trailing, overflowEnabled, new, density)
+                CompositionLocalProvider(LocalGlasmioTopBarAnchorSide provides Alignment.End) {
+                    HeaderSide(displaySourceTrailing, displayTargetTrailing,
+                        if (owner === source) displaySourceTrailing else displayTargetTrailing,
+                        retainedTrailing, progress, tracking,
+                        Modifier.align(Alignment.CenterEnd), leading = false) { old, new ->
+                        titles.publish(frame.fromEntryKey, false, source.trailing, overflowEnabled, old, density)
+                        titles.publish(frame.toEntryKey, false, target.trailing, overflowEnabled, new, density)
+                    }
                 }
             }
             searchGroups.forEach { group ->
@@ -772,26 +815,33 @@ private fun HeaderSide(
     val origins = remember { mutableMapOf<Any, Int>() }
     val density = LocalDensity.current
     fun total(groups: List<GlasmioHeaderGroup>, old: Boolean): Int? {
-        val active = groups.filter { it.actions.isNotEmpty() }
-        if (active.isEmpty()) return 0
-        var width = with(density) { 8.dp.roundToPx() } * (active.size - 1)
-        active.forEach { group ->
+        var width = 0
+        var count = 0
+        for (group in groups) {
+            if (group.actions.isEmpty()) continue
             val endpoint = measured[group.key] ?: return null
             if (endpoint.density != density.density || endpoint.fontScale != density.fontScale) return null
-            val keys = group.actions.map { LayerKey(it.key, it.visualKey) }
-            if ((if (old) endpoint.oldKeys else endpoint.newKeys) != keys) return null
+            val keys = if (old) endpoint.oldKeys else endpoint.newKeys
+            if (keys.size != group.actions.size) return null
+            group.actions.forEachIndexed { index, action ->
+                if (keys[index].action != action.key || keys[index].visual != action.visualKey) return null
+            }
             width += if (old) endpoint.oldWidth else endpoint.newWidth
+            count++
         }
-        return width
+        return if (count == 0) 0 else width + with(density) { 8.dp.roundToPx() } * (count - 1)
     }
     fun publish() { onEndpointWidths(total(from, true), total(to, false)) }
     SideEffect { publish() }
     retainedRevision
-    (from + to).forEach { retained[it.key] = it }
-    val orderedKeys = buildList {
-        (owner + to + from).map { it.key }.distinct().forEach(::add)
-        retained.keys.filterNot { it in this }.forEach(::add)
-    }
+    from.forEach { retained[it.key] = it }
+    to.forEach { retained[it.key] = it }
+    val orderedKeys = buildSet {
+        owner.forEach { add(it.key) }
+        to.forEach { add(it.key) }
+        from.forEach { add(it.key) }
+        addAll(retained.keys)
+    }.toList()
     Layout(modifier = modifier.fillMaxWidth(), content = {
         orderedKeys.forEach { groupKey ->
             val fallback = retained.getValue(groupKey)
@@ -817,33 +867,43 @@ private fun HeaderSide(
             }
         }
     }) { measurables, constraints ->
-        val children = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
-        val childrenByKey = orderedKeys.zip(children).toMap()
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val children = Array(measurables.size) { measurables[it].measure(childConstraints) }
+        val widths = HashMap<Any, Int>(orderedKeys.size)
+        orderedKeys.forEachIndexed { index, key -> widths[key] = children[index].width }
         val gap = 8.dp.roundToPx()
         val width = constraints.maxWidth
         fun positions(groups: List<GlasmioHeaderGroup>): Map<Any, Int> {
-            val active = groups.filter { it.actions.isNotEmpty() }
-            fun groupWidth(key: Any): Int = childrenByKey[key]?.width ?: 0
-            val total = active.sumOf { groupWidth(it.key) } + gap * (active.size - 1).coerceAtLeast(0)
-            var x = if (leading) 0 else width - total
-            return active.associate { group ->
-                (group.key to x).also { x += groupWidth(group.key) + gap }
+            if (groups.isEmpty()) return emptyMap()
+            val positions = HashMap<Any, Int>(groups.size)
+            var start = if (leading) 0 else width
+            if (!leading) {
+                for (group in groups) {
+                    if (group.actions.isNotEmpty()) start -= (widths[group.key] ?: 0) + gap
+                }
+                start += gap
             }
+            for (group in groups) {
+                if (group.actions.isEmpty()) continue
+                positions[group.key] = start
+                start += (widths[group.key] ?: 0) + gap
+            }
+            return positions
         }
-        val activePositions = positions(owner)
         val oldPositions = positions(from)
-        val newPositions = positions(to)
+        val destination = if (tracking) to else owner
+        val targetPositions = if (destination === from) oldPositions else positions(destination)
         val height = children.maxOfOrNull { it.height } ?: constraints.minHeight
         layout(width, height.coerceIn(constraints.minHeight, constraints.maxHeight)) {
             orderedKeys.forEachIndexed { index, groupKey ->
                 val x = if (tracking) {
-                    val oldX = oldPositions[groupKey] ?: newPositions[groupKey] ?: origins[groupKey] ?: 0
-                    val newX = newPositions[groupKey] ?: oldX
+                    val oldX = oldPositions[groupKey] ?: targetPositions[groupKey] ?: origins[groupKey] ?: 0
+                    val newX = targetPositions[groupKey] ?: oldX
                     (oldX + (newX - oldX) * progress).roundToInt()
                 } else {
                     // An outgoing group stays in its last screen position while fading.
                     // It neither joins the target row nor consumes the target's space.
-                    activePositions[groupKey] ?: origins[groupKey] ?: oldPositions[groupKey] ?: 0
+                    targetPositions[groupKey] ?: origins[groupKey] ?: oldPositions[groupKey] ?: 0
                 }
                 origins[groupKey] = x
                 children[index].placeRelative(x, 0)
@@ -871,7 +931,7 @@ private fun HeaderGroup(
     var layoutRevision by remember { mutableIntStateOf(0) }
     val targetActions = to?.actions.orEmpty()
     val fromKeys = from?.actions.orEmpty().map { LayerKey(it.key, it.visualKey) }
-    val toKeys = to?.actions.orEmpty().map { LayerKey(it.key, it.visualKey) }
+    val toKeys = if (from === to) fromKeys else to?.actions.orEmpty().map { LayerKey(it.key, it.visualKey) }
     val signature = if (progress == 0f && !tracking) fromKeys else toKeys
     val reduced = remember { mutableStateOf(false) }
     val changed = state.signature != signature
@@ -906,8 +966,10 @@ private fun HeaderGroup(
         layer.visibility.spring = if (tracking) HeaderSprings.interactive else HeaderSprings.geometry
     }
     state.presence.target = (if (from != null) 1f else 0f) * (1f - progress) + (if (to != null) 1f else 0f) * progress
+    // A closing menu can still draw this group's captured graphics layer after its page pops.
+    val menuOwnsSource = fallback.actions.any { it.menuAnchor?.isAcquired == true }
     SideEffect {
-        if (state.initialized && state.settled && state.presence.target == 0f && from == null && to == null) onGone()
+        if (!menuOwnsSource && state.initialized && state.settled && state.presence.target == 0f && from == null && to == null) onGone()
     }
     LaunchedEffect(state, signature, progress, layoutRevision) {
         val scale = currentCoroutineContext()[MotionDurationScale]?.scaleFactor ?: 1f
@@ -1060,28 +1122,37 @@ private fun HeaderGroup(
                 key("hit", action.key) {
                     val ownsInteraction = owner?.actions?.any { it.key == action.key } == true &&
                         !searchOwnsSurface
+                    val enabled = ownsInteraction && action.enabled
+                    val anchor = action.menuAnchor.takeIf { ownsInteraction }
+                    val longClick = action.onLongClick.takeIf { enabled }
                     GlassSurface(
                         modifier = Modifier.fillMaxSize()
                             .then(
-                                if (ownsInteraction) {
-                                    action.menuAnchor?.let { anchor ->
-                                        Modifier.glasmioMenuAnchor(anchor, action.onClick.takeIf { action.enabled })
-                                    } ?: Modifier
+                                if (anchor != null) {
+                                    Modifier.glasmioMenuAnchor(anchor, (longClick ?: action.onClick).takeIf { enabled })
                                 } else Modifier,
                             )
                             .then(if (ownsInteraction) Modifier else Modifier.clearAndSetSemantics {}),
                         style = GlassSurfaceStyle.Navigation,
-                        enabled = ownsInteraction && action.enabled,
+                        enabled = enabled,
                         onClick = if (ownsInteraction) action.onClick else null,
+                        onLongClick = longClick.takeIf { anchor == null },
                     ) {
-                        if (ownsInteraction) Box(Modifier.matchParentSize().semantics { contentDescription = action.contentDescription })
+                        if (ownsInteraction) Box(Modifier.matchParentSize().semantics {
+                            contentDescription = action.contentDescription
+                            if (anchor != null && longClick != null) onLongClick {
+                                longClick()
+                                true
+                            }
+                        })
                     }
                 }
             }
         },
     ) { measurables, constraints ->
         widthRevision // Re-measure only when the rounded pill width actually changes or structure recomposes.
-        val visualPlaceables = layerEntries.mapIndexed { index, (identity, layer) ->
+        val visualPlaceables = Array(layerEntries.size) { index ->
+            val (identity, layer) = layerEntries[index]
             measurables[index].measure(if (layer.visibility.target == 0f && layer.width > 0) {
                 Constraints.fixed(layer.width, height.roundToInt())
             } else Constraints(maxWidth = constraints.maxWidth, maxHeight = height.roundToInt()))
@@ -1097,8 +1168,9 @@ private fun HeaderGroup(
             }
             return x to positions
         }
-        val (oldWidth, oldX) = endpoint(fromKeys)
-        val (newWidth, newX) = endpoint(toKeys)
+        val oldEndpoint = endpoint(fromKeys)
+        val (oldWidth, oldX) = oldEndpoint
+        val (newWidth, newX) = if (fromKeys == toKeys) oldEndpoint else endpoint(toKeys)
         onEndpoints(oldWidth.roundToInt(), newWidth.roundToInt())
         if (state.kickRequested) {
             // Compatibility policy: only semantic matches contribute local member offsets.
@@ -1135,7 +1207,8 @@ private fun HeaderGroup(
             state.initialized = true
         }
         if (layoutChanged) layoutRevision++
-        val hitPlaceables = hitActions.mapIndexed { index, action ->
+        val hitPlaceables = Array(hitActions.size) { index ->
+            val action = hitActions[index]
             val layer = state.layers[LayerKey(action.key, action.visualKey)]
             val placeable = measurables[visualCount + index].measure(
                 Constraints.fixed(layer?.width ?: 44.dp.roundToPx(), height.roundToInt()),

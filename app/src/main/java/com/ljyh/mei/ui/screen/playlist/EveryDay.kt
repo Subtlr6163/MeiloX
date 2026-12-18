@@ -22,6 +22,7 @@ import com.ljyh.mei.data.model.toMediaMetadata
 import com.ljyh.mei.data.network.Resource
 import com.ljyh.mei.playback.queue.ListQueue
 import com.ljyh.mei.source.api.Track
+import com.ljyh.mei.source.core.SourceRouter
 import com.ljyh.mei.source.shared.OnlineDailyRecommendations
 import com.ljyh.mei.source.shared.SharedOnlineRepository
 import com.ljyh.mei.ui.component.item.rememberTrackMenuAnchorState
@@ -43,7 +44,11 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @HiltViewModel
-class DailyRecommendationsViewModel @Inject constructor(onlineRepository: SharedOnlineRepository, savedStateHandle: SavedStateHandle) : ViewModel() {
+class DailyRecommendationsViewModel @Inject constructor(
+    onlineRepository: SharedOnlineRepository,
+    savedStateHandle: SavedStateHandle,
+    private val sourceRouter: SourceRouter,
+) : ViewModel() {
     private val repository = onlineRepository.screen("daily-recommendations", savedStateHandle["providerId"])
     private val mutableState = MutableStateFlow<Resource<OnlineDailyRecommendations>>(Resource.Loading)
     val state = mutableState.asStateFlow()
@@ -61,7 +66,11 @@ class DailyRecommendationsViewModel @Inject constructor(onlineRepository: Shared
         job?.cancel()
         job = viewModelScope.launch {
             mutableState.value = Resource.Loading
-            try { mutableState.value = Resource.Success(repository.dailyRecommendations()) }
+            try {
+                val recommendations = repository.dailyRecommendations()
+                sourceRouter.trackFavorites.load(recommendations.tracks.map(Track::ref))
+                mutableState.value = Resource.Success(recommendations)
+            }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { mutableState.value = Resource.Error(failure.message.orEmpty()) }
         }
@@ -91,9 +100,9 @@ fun EveryDay(viewModel: DailyRecommendationsViewModel = hiltViewModel()) {
     val indices = remember(metadata, query) { metadata.indices.filter { metadata[it].matchesPlaylistSearch(query) } }
     val displayed = remember(metadata, indices) { indices.map(metadata::get) }
     val favorites = rememberFavoriteTrackIds(displayed)
-    fun queue(start: Int = 0, shuffled: Boolean = false): ListQueue? {
+    fun queue(start: Int = 0): ListQueue? {
         if (metadata.isEmpty()) return null
-        val items = metadata.map { it.mediaId to it.toMediaItem() }.let { if (shuffled) it.shuffled() else it }
+        val items = metadata.map { it.mediaId to it.toMediaItem() }
         return ListQueue("daily:${tracks.firstOrNull()?.ref?.providerId.orEmpty()}", title, items, startIndex = start.coerceIn(items.indices))
     }
     if (songs is Resource.Error) {
@@ -116,8 +125,8 @@ fun EveryDay(viewModel: DailyRecommendationsViewModel = hiltViewModel()) {
         useCoverBackground = true,
         landscapeLayout = SongListLandscapeLayout.Split,
         usePlaylistTrackStyle = true,
-        onPlayAll = { queue()?.let { player.playQueue(it) } },
-        onShufflePlay = { queue(shuffled = true)?.let { player.playQueue(it) } },
+        onPlayAll = { queue()?.let { player.playQueue(it, randomStart = true) } },
+        onShufflePlay = { queue()?.let { player.playQueue(it, shuffle = true, randomStart = true) } },
         headerActionIcon = Icons.Default.FavoriteBorder,
         headerActionLabel = "收藏",
         onHeaderAction = { Toast.makeText(context, "不能收藏每日推荐歌单", Toast.LENGTH_SHORT).show() },

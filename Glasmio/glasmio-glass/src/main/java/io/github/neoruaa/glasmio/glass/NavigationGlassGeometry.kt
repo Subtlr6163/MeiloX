@@ -2,11 +2,20 @@ package io.github.neoruaa.glasmio.glass
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Shape
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sqrt
+
+internal val Shape.navigationOpticalDimension: Float?
+    get() = when (this) {
+        is LiquidContactShape -> nativeUnion?.opticalDimension ?: first.size.minDimension
+        is NavigationGlassUnionShape -> minimumDimension
+        else -> null
+    }
 
 /** Native control/panel measurements expressed in points before host-density conversion. */
 internal data class NavigationGlassGeometryProfile(
@@ -74,7 +83,16 @@ internal fun navigationGlassMorphProfile(
 internal fun navigationGlassCaptureScale(minimumDimension: Float): Float =
     if (minimumDimension.isFinite() && minimumDimension > 0f) (50f / minimumDimension).coerceIn(.25f, .5f) else .5f
 
-internal fun navigationGlassMipSupport(maximumLod: Float): Float = 4.5f * (2f.pow(ceil(maximumLod)) - 1f)
+/**
+ * Continuous Gaussian support of the Compute13Tap pyramid (3.5σ covers >99.95% of energy,
+ * <0.12/255 tail error) bounded by the exact discrete box support at small integer LODs.
+ */
+internal fun navigationGlassMipSupport(maximumLod: Float): Float {
+    val lod = maximumLod.takeIf { it.isFinite() && it > 0f } ?: return 0f
+    val exactBox = 4.5f * (2f.pow(ceil(lod)) - 1f)
+    val gaussianSupport = 3.5f * sqrt(1.2526f * (4f.pow(lod) - 1f)) + 4f
+    return min(exactBox, gaussianSupport)
+}
 
 /** Expand the capture without changing the phase of the anchor's native mip pyramid. */
 internal fun alignNavigationGlassCapture(

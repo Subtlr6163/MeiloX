@@ -22,8 +22,8 @@
     <string name="track_action_add_playlist">Add to playlist</string>
     <string name="track_action_download">Download</string>
     <string name="track_action_delete">Remove this song</string>
-    <string name="track_action_favorite">Favorite song</string>
-    <string name="track_action_unfavorite">Unfavorite song</string>
+    <string name="track_action_favorite">Favorite</string>
+    <string name="track_action_unfavorite">Unfavorite</string>
     <string name="track_action_copy_name">Copy song name</string>
     <string name="track_action_copy_id">Copy song ID</string>
     <string name="artist_action_copy_name">Copy artist name</string>
@@ -137,6 +137,7 @@
     <string name="search_details_title">Search Details</string>
     <string name="search_bar_search">Search</string>
     <string name="navigation_back">Back</string>
+    <string name="navigation_history_page">Page %1$d</string>
     <string name="clear_search_query">Clear search</string>
     <string name="search_submit">Search NetEase Cloud Music</string>
     <string name="settings">Settings</string>
@@ -204,30 +205,29 @@
     <string name="song_recognition">Song Recognition</string>
     <string name="settings_application">Application</string>
     <string name="general_settings">General</string>
-    <string name="general_appearance">Appearance</string>
     <string name="general_theme">Theme</string>
     <string name="general_theme_system">System</string>
     <string name="general_theme_light">Light</string>
     <string name="general_theme_dark">Dark</string>
-    <string name="general_theme_hint">System automatically follows the device light or dark appearance.</string>
     <string name="general_startup_navigation">Startup and Navigation</string>
     <string name="general_restore_last_tab">Continue on the last tab</string>
     <string name="general_restore_last_tab_description">Returns to the most recently used main tab after launch.</string>
     <string name="general_default_tab">Default launch tab</string>
-    <string name="general_clipboard">Clipboard</string>
-    <string name="general_recognize_clipboard">Recognize NetEase links</string>
-    <string name="general_recognize_clipboard_description">Reads the clipboard once after launch and asks before opening a NetEase song or Listen Together invitation.</string>
+    <string name="general_music_links">NetEase Music Links</string>
+    <string name="general_open_links_by_default">Open links by default</string>
+    <string name="general_link_settings_unavailable">Couldn’t open the system link settings.</string>
+    <string name="general_recognize_clipboard">Detect clipboard links</string>
+    <string name="general_recognize_clipboard_description">Checks the clipboard once at launch and asks before opening a link.</string>
     <string name="general_export_music_u">Copy sign-in session</string>
     <string name="general_export_music_u_description">Copy the MUSIC_U value for the current account to the clipboard.</string>
-    <string name="clipboard_song_title">NetEase song link found</string>
-    <string name="clipboard_song_message">Open the song from your clipboard in Mei?</string>
+    <string name="clipboard_link_title">Music link found</string>
+    <string name="clipboard_link_message">Open the link from your clipboard in MeiloX?</string>
     <string name="clipboard_listen_title">Listen Together invitation found</string>
     <string name="clipboard_listen_message">Review the invitation from your clipboard before joining?</string>
     <string name="clipboard_ignore">Ignore</string>
-    <string name="clipboard_open_song">Open Song</string>
+    <string name="clipboard_open_link">Open Link</string>
     <string name="clipboard_view_invitation">View Invitation</string>
-    <string name="clipboard_song_not_found">NetEase did not return this song.</string>
-    <string name="clipboard_open_failed">Could not open clipboard link: %1$s</string>
+    <string name="external_link_open_failed">Could not open this music link.</string>
     <string name="settings_extensions">Extensions</string>
     <string name="settings_information">Information</string>
     <string name="settings_appearance">Appearance</string>
@@ -239,12 +239,10 @@
     <string name="appearance_bottom_floating_extra_spacing">Raise bottom floating controls</string>
     <string name="appearance_bottom_floating_extra_spacing_value">%1$d dp</string>
     <string name="appearance_bottom_floating_extra_spacing_description">Move bottom navigation, search, and the mini player farther from the screen edge.</string>
-    <string name="appearance_dynamic_theme">Dynamic song theme color</string>
-    <string name="appearance_dynamic_theme_description">Dynamically change the accent color from the current song artwork</string>
     <string name="appearance_colorful_detail_backgrounds">Colorful page backgrounds</string>
     <string name="appearance_colorful_detail_backgrounds_description">Applies to playlist, album, podcast, and artist pages.</string>
-    <string name="appearance_accent_color">Accent color</string>
-    <string name="appearance_accent_dynamic">Artwork</string>
+    <string name="appearance_theme_color">Theme Color</string>
+    <string name="appearance_accent_dynamic">Follow Artwork</string>
     <string name="appearance_accent_default">Default</string>
     <string name="appearance_accent_custom">Custom</string>
     <string name="color_picker_grid">Grid</string>
@@ -276,18 +274,15 @@
     <string name="appearance_render_scale">Render resolution</string>
     <string name="appearance_beat_sensitivity">Beat sensitivity</string>
     <string name="appearance_mesh_subdivision">Mesh subdivision</string>
-    <string name="appearance_static_mode">Static mode</string>
-    <string name="appearance_static_mode_description">Stops motion after the transition to save power.</string>
     <string name="appearance_background_animation">Background animation</string>
-    <string name="appearance_background_animation_description">Pause or resume fluid background rendering.</string>
+    <string name="appearance_background_follow_playback">Follow Playback</string>
+    <string name="appearance_background_always_flow">Always Flow</string>
+    <string name="appearance_background_static">Static</string>
     <string name="appearance_lyrics">Lyric Typography</string>
     <string name="appearance_primary_weight">Primary lyric weight</string>
     <string name="appearance_primary_size">Primary lyric size</string>
     <string name="appearance_secondary_weight">Translation lyric weight</string>
     <string name="appearance_secondary_size">Translation lyric size</string>
-    <string name="appearance_diagnostics">Diagnostics</string>
-    <string name="appearance_player_debug">Player diagnostics</string>
-    <string name="appearance_player_debug_description">Show additional player debugging information.</string>
     <string name="settings_content">Content</string>
     <string name="settings_playback">Playback</string>
     <string name="settings_downloads">Downloads</string>
@@ -472,6 +467,9 @@
     <string name="app_tab_search">Search</string>
     <string name="library_page_songs">Songs</string>
     <string name="library_page_playlists">Playlists</string>
+    <string name="library_page_artists">Artists</string>
+    <string name="library_followed_artists">Followed Artists</string>
+    <string name="library_empty_followed_artists">No followed artists</string>
     <string name="library_page_podcasts">Podcasts</string>
     <string name="library_page_downloads">Downloads</string>
     <string name="library_page_cloud">Cloud</string>
@@ -504,7 +502,6 @@
     <string name="lyrics_glow">Focused-line glow</string>
     <string name="lyrics_lift">Focused-line lift</string>
     <string name="lyrics_long_tone">Long-tone emphasis</string>
-    <string name="lyrics_auto_follow">Automatic lyric following</string>
     <string name="search_type_song">Songs</string>
     <string name="search_type_artist">Artists</string>
     <string name="search_type_album">Albums</string>
@@ -570,6 +567,13 @@
     <string name="netease_mobile_login_activity_unavailable">Reopen this sign-in sheet and try again.</string>
     <string name="netease_mobile_login_signing_in">Signing In…</string>
     <string name="netease_mobile_login_submit">Sign In and Continue</string>
+    <string name="netease_phone_reuse_title">Confirm Account</string>
+    <string name="netease_phone_reuse_subtitle">This mobile number may have been recycled by the carrier and is linked to the account below. Please confirm whether it belongs to you.</string>
+    <string name="netease_phone_reuse_registered_at">Registered: %1$s</string>
+    <string name="netease_phone_reuse_unknown_account">NetEase Cloud Music Account</string>
+    <string name="netease_phone_reuse_not_self_hint">If this is not your account, do not sign in. You can unbind it and register a new account in the official NetEase Cloud Music app.</string>
+    <string name="netease_phone_reuse_confirm">Yes, Sign In Now</string>
+    <string name="netease_phone_reuse_decline">Not My Account</string>
     <string name="pc_qr_login">Scan to Sign In on Web / PC</string>
     <string name="pc_qr_login_select_image">Scan a QR code image</string>
     <string name="pc_qr_login_image_error">Could not read the QR code image. Please select another image.</string>
@@ -591,6 +595,7 @@
     <string name="pc_qr_login_flashlight">Flashlight</string>
     <string name="pc_qr_login_invalid_qr">This is not a NetEase Cloud Music website or desktop app sign-in QR code</string>
     <string name="pc_qr_login_expired">The QR code has expired. Refresh it on your computer and scan again.</string>
+    <string name="pc_qr_login_verification_required">Complete security verification in the official app, then scan a new QR code.</string>
     <string name="pc_qr_login_request_failed">Could not contact NetEase Cloud Music. Check your network and try again.</string>
     <string name="pc_qr_login_cancel_failed">The cancellation could not be sent. No sign-in was authorized, and the QR code will expire automatically.</string>
     <string name="pc_qr_login_camera_error">Could not start the camera</string>
@@ -707,9 +712,8 @@
     <string name="content_cloud_music_description">NetEase cloud library, uploads, and quota</string>
     <string name="content_history">Listening History</string>
     <string name="content_history_description">Local and account playback records</string>
-    <string name="content_tab_bar">Tab Bar</string>
-    <string name="content_tab_order_hint">Choose optional modules to show as top-level liquid-glass tabs and reorder the middle tabs. Home stays first and Settings stays last; Search is a separate glass control.</string>
-    <string name="content_tab_order">Tab order</string>
+    <string name="content_navigation_bar">Navigation Bar</string>
+    <string name="content_tab_order_hint">Use the switches to show or hide tabs and drag the handles to reorder them. Home stays first and Settings follows the optional tabs.</string>
     <string name="move_up">Move up</string>
     <string name="move_down">Move down</string>
     <string name="reorder_drag_handle">Drag to reorder</string>
@@ -717,6 +721,10 @@
     <string name="source_order_after_original">Order after the original source fails</string>
     <string name="source_order_when_enabled">Order when automatic switching is on</string>
     <string name="source_playback_permission_denied">Check the network permissions in the source settings before playing this track.</string>
+    <string name="source_playback_login_required">Sign in to %1$s to play the full track.</string>
+    <string name="source_playback_login_expired">Your %1$s session expired. Sign in again.</string>
+    <string name="source_playback_verification_required">Verify your account on %1$s to continue.</string>
+    <string name="source_playback_restricted">Your account doesn’t have access to the full track on %1$s.</string>
     <string name="source_allow_alternate_versions">Play other versions when unavailable</string>
     <string name="source_allow_alternate_versions_detail">Try a live, acoustic or remastered version by the same artist.</string>
     <string name="source_playing_alternate_version">Playing another version</string>
@@ -875,8 +883,9 @@
     <string name="artist_all_albums">All Albums</string>
     <string name="artist_albums_empty">No albums available</string>
     <string name="lyric_selection_title">Lyric sources</string>
+    <string name="lyric_selection_track_title">Song title</string>
+    <string name="lyric_selection_track_artist">Artist</string>
     <string name="lyric_selection_close">Close lyric sources</string>
-    <string name="lyric_selection_best_match">Best match</string>
     <string name="lyric_selection_source_netease">NetEase Cloud Music</string>
     <string name="lyric_selection_source_qq">QQ Music</string>
     <string name="lyric_selection_source_am">Apple Music</string>
@@ -995,6 +1004,7 @@
     <string name="musician_podcaster">Podcast creator</string>
     <string name="musician_creator">Content creator</string>
     <string name="landscape_player_not_playing">Not Playing</string>
+    <string name="mini_player_restoring">Loading</string>
     <string name="show_sidebar">Show Sidebar</string>
     <string name="hide_sidebar">Hide Sidebar</string>
     <!-- values/appearance_options.xml -->
@@ -1002,6 +1012,7 @@
     <string name="appearance_horizontal_safe_area">Horizontal safe area</string>
     <string name="appearance_fixed_bottom_bar">Keep tab bar expanded</string>
     <string name="appearance_fixed_bottom_bar_description">Keep the bottom tabs expanded while scrolling.</string>
+    <string name="appearance_merge_navigation_search">Merge search into navigation bar</string>
     <string name="appearance_liquid_glass">Liquid Glass</string>
     <string name="appearance_liquid_glass_description">Use light refraction and fluid glass effects. Turn off for frosted glass.</string>
     <string name="appearance_glass_hdr_effects">Liquid Glass HDR effects (Experimental)</string>
@@ -1046,7 +1057,7 @@
     <string name="album_subscription_load_failed">Unable to check album subscription. Tap to retry.</string>
     <string name="album_subscription_updating">Updating…</string>
     <!-- values/listening_statistics.xml -->
-    <string name="listening_account_level_summary">Lv.%1$d · %2$s songs listened</string>
+    <string name="listening_account_song_count">%1$s songs listened</string>
     <string name="listening_cumulative_songs">Songs Listened</string>
     <string name="listening_song_count">%1$s songs</string>
     <string name="listening_account_total_context">All-time total for this NetEase account</string>
@@ -1094,8 +1105,6 @@
     <string name="local_library_downloaded">Downloaded</string>
     <!-- values/lyric_versions.xml -->
     <string name="lyric_version_word">Word by word</string>
-    <string name="lyric_version_line">Line by line</string>
-    <string name="lyric_version_ttml">TTML</string>
     <string name="lyric_version_selected">Selected lyric version</string>
     <!-- values/lyricon.xml -->
     <string-array name="lyricon_module_tags">
@@ -1216,6 +1225,7 @@
     <string name="widget_remove_favorite">Remove from favorites</string>
     <string name="widget_daily">Daily Mix</string>
     <string name="widget_favorites">Favorites</string>
+    <string name="library_liked_playlist_title">My Favorite Music</string>
     <string name="widget_player_description">Play, pause, skip, and favorite songs from the home screen.</string>
     <string name="widget_recent_description">Pick up from your listening history.</string>
     <string name="widget_lyrics_description">Follow the current song’s lyrics.</string>
@@ -1320,6 +1330,8 @@
     <string name="source_unsupported_error">This source does not support this feature.</string>
     <string name="source_missing_error">This source is disabled or missing.</string>
     <string name="source_no_audio_error">No audio is available.</string>
+    <string name="source_action_failed">Action failed</string>
+    <string name="source_save_failed">Couldn’t save your changes. Try again later.</string>
     <string name="source_ambiguous_error">Choose a matching song.</string>
     <string name="source_invalid_error">Invalid plugin format, permissions, or response.</string>
     <string name="source_generic_error">Check the source settings and network connection, then try again.</string>

@@ -6,6 +6,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.fonts.Font as NativeFont
+import android.graphics.text.TextRunShaper
 import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
@@ -35,11 +37,23 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -50,13 +64,20 @@ import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontListFontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
@@ -64,18 +85,25 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.neoruaa.glasmio.core.GlasmioTheme
 import io.github.neoruaa.glasmio.core.GlassAppearance
+import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
+import io.github.neoruaa.glasmio.core.supportsLiquidGlassShaders
 import io.github.neoruaa.glasmio.glass.GlassEmphasis
 import io.github.neoruaa.glasmio.core.defaultGlassColors
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.glass.GlasmioMenuAnchorState
 import io.github.neoruaa.glasmio.glass.GlassSurface
+import io.github.neoruaa.glasmio.glass.LocalGlassBackdrop
 import io.github.neoruaa.glasmio.glass.glasmioMenuAnchor
+import io.github.neoruaa.glasmio.glass.render.Backdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdge
 import io.github.neoruaa.glasmio.scaffold.GlasmioNavigationBarWithTrailingItem
 import io.github.neoruaa.glasmio.scaffold.GlasmioVerticalScrollBar
 import io.github.neoruaa.glasmio.scaffold.GlasmioListPage
 import io.github.neoruaa.glasmio.scaffold.GlasmioPageBody
+import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedListPage
+import io.github.neoruaa.glasmio.scaffold.GlasmioPinnedPage
 import io.github.neoruaa.glasmio.scaffold.GlasmioScaffold
 import io.github.neoruaa.glasmio.icons.GlasmioIconProvider
 import io.github.neoruaa.glasmio.icons.GlasmioIconResolver
@@ -85,6 +113,8 @@ import io.github.neoruaa.glasmio.ui.*
 import io.github.neoruaa.glasmio.preference.GlasmioEditTextPreference
 import io.github.neoruaa.glasmio.preference.GlasmioListPreference
 import io.github.neoruaa.glasmio.preference.GlasmioPreferenceEntry
+import io.github.neoruaa.glasmio.preference.GlasmioPreferenceGroupTitle
+import io.github.neoruaa.glasmio.preference.GlasmioSwitchPreference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.junit.Assert.*
@@ -386,6 +416,76 @@ class ComponentBehaviorTest {
             rule.onNode(tab and hasContentDescription("Library")).assertIsSelected()
             rule.onNode(homeTab).assertIsNotSelected()
             rule.runOnIdle { assertEquals(expectedSelections, selections) }
+        }
+    }
+
+    @Test fun horizontalNavigationCentersJoinedTabsAndSeparatesSearchAtTheWindowEdges() {
+        var detached by mutableStateOf(false)
+        var direction by mutableStateOf(LayoutDirection.Ltr)
+        var selected by mutableStateOf("home")
+        val compact = mutableFloatStateOf(0f)
+        val items = listOf(
+            GlasmioTabItem("home", "Home", SfSymbol.House),
+            GlasmioTabItem("library", "Library", SfSymbol.MusicNoteList),
+        )
+        content {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                GlasmioNavigationBarWithTrailingItem(
+                    items = items,
+                    trailingItem = GlasmioTabItem("search", "Search", SfSymbol.Search),
+                    selectedKey = selected,
+                    onSelected = { selected = it },
+                    onExpand = {},
+                    compactProgress = compact,
+                    style = GlasmioNavigationBarStyle.Horizontal,
+                    detachTrailingItem = detached,
+                    modifier = Modifier.fillMaxWidth().testTag("horizontal-navigation"),
+                )
+            }
+        }
+        val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        val home = rule.onNode(tab and hasContentDescription("Home"))
+        val library = rule.onNode(tab and hasContentDescription("Library"))
+        val search = rule.onNode(tab and hasContentDescription("Search"))
+        val host = rule.onNodeWithTag("horizontal-navigation")
+        val indicator = rule.onNodeWithTag("HorizontalNavigationIndicator", useUnmergedTree = true)
+        val height = with(rule.density) { 44.dp.roundToPx().toFloat() }
+        val contentInset = with(rule.density) { 4.dp.roundToPx().toFloat() }
+        for (layoutDirection in LayoutDirection.entries) {
+            rule.runOnIdle { direction = layoutDirection; detached = false; selected = "home" }
+            val viewport = host.fetchSemanticsNode().boundsInRoot
+            assertEquals(height, viewport.height, 1f)
+            rule.onNodeWithText("Search", useUnmergedTree = true).assertIsDisplayed()
+            val joinedHome = home.fetchSemanticsNode().boundsInRoot
+            val joinedSearch = search.fetchSemanticsNode().boundsInRoot
+            val left = minOf(joinedHome.left, joinedSearch.left)
+            val right = maxOf(joinedHome.right, joinedSearch.right)
+            assertEquals(viewport.center.x, (left + right) / 2f, 1f)
+            assertTrue("Joined tabs must hug their contents", left - viewport.left > contentInset + 1f)
+
+            val homeIndicator = indicator.fetchSemanticsNode().boundsInRoot
+            assertEquals(joinedHome.width, homeIndicator.width, 1f)
+            assertEquals(joinedHome.center.x, homeIndicator.center.x, 1f)
+            library.performTouchInput { click() }.assertIsSelected()
+            val libraryBounds = library.fetchSemanticsNode().boundsInRoot
+            val libraryIndicator = indicator.fetchSemanticsNode().boundsInRoot
+            assertTrue(libraryIndicator.width > homeIndicator.width)
+            assertEquals(libraryBounds.width, libraryIndicator.width, 1f)
+            assertEquals(libraryBounds.center.x, libraryIndicator.center.x, 1f)
+
+            rule.runOnIdle { detached = true }
+            rule.onNodeWithText("Search", useUnmergedTree = true).assertDoesNotExist()
+            val detachedHome = home.fetchSemanticsNode().boundsInRoot
+            val detachedSearch = search.fetchSemanticsNode().boundsInRoot
+            assertEquals(height, detachedSearch.width, 1f)
+            assertEquals(height, detachedSearch.height, 1f)
+            if (layoutDirection == LayoutDirection.Ltr) {
+                assertEquals(contentInset, detachedHome.left - viewport.left, 1f)
+                assertEquals(viewport.right, detachedSearch.right, 1f)
+            } else {
+                assertEquals(contentInset, viewport.right - detachedHome.right, 1f)
+                assertEquals(viewport.left, detachedSearch.left, 1f)
+            }
         }
     }
 
@@ -830,6 +930,39 @@ class ComponentBehaviorTest {
         row.assertIsNotSelected()
     }
 
+    @Test fun switchPreferenceOnlyAcceptsSwitchTapsUnlessTheRowIsClickable() {
+        var checked by mutableStateOf(false)
+        var rowClickable by mutableStateOf(false)
+        var changes = 0
+        content {
+            GlasmioSwitchPreference(
+                modifier = Modifier.testTag("switch-preference"),
+                title = { Text("Notifications") },
+                checked = checked,
+                onCheckedChange = {
+                    changes++
+                    checked = it
+                },
+                rowClickable = rowClickable,
+                switchContentDescription = "Notifications",
+            )
+        }
+        val row = rule.onNodeWithTag("switch-preference")
+        val switch = rule.onNodeWithContentDescription("Notifications")
+        row.assertHasNoClickAction().performTouchInput { click(Offset(2f, center.y)) }
+        rule.onNodeWithText("Notifications").performTouchInput { click() }
+        switch.assertIsOff().performTouchInput { click() }
+        switch.assertIsOn()
+        rule.runOnIdle {
+            assertEquals(1, changes)
+            rowClickable = true
+        }
+        row.assertHasClickAction().performTouchInput { click(Offset(2f, center.y)) }
+        switch.assertIsOff().performTouchInput { click() }
+        switch.assertIsOn()
+        rule.runOnIdle { assertEquals(3, changes) }
+    }
+
     @Test fun switchAndDisabledControlsExposeAndRespectTheirState() {
         var disabledCalls = 0
         var dark by mutableStateOf(false)
@@ -840,6 +973,7 @@ class ComponentBehaviorTest {
                 Column(Modifier.background(colors.elevatedBackground), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     var checked by remember { mutableStateOf(false) }
                     GlasmioSwitch(checked, { checked = it }, Modifier.testTag("switch"))
+                    GlasmioSwitch(false, {}, Modifier.testTag("off-switch"))
                     GlasmioSwitch(true, { disabledCalls++ }, Modifier.testTag("disabled-switch"), enabled = false)
                     GlasmioSwitch(true, {}, Modifier.testTag("tinted-switch"), onTintColor = Color.Cyan)
                     GlasmioButton({}, Modifier.width(140.dp).testTag("enabled-button")) {
@@ -873,9 +1007,9 @@ class ComponentBehaviorTest {
             assertEquals(expected.green, actual.green, .015f)
             assertEquals(expected.blue, actual.blue, .015f)
         }
-        fun trackColor(tag: String): Color {
+        fun trackColor(tag: String, position: Float = .1f): Color {
             val pixels = rule.onNodeWithTag(tag).captureToImage().toPixelMap()
-            return pixels[(pixels.width * .1f).toInt(), pixels.height / 2]
+            return pixels[(pixels.width * position).toInt(), pixels.height / 2]
         }
         rule.onNodeWithTag("switch").assertIsOff().performClick().assertIsOn()
         listOf(false, true).forEach { isDark ->
@@ -884,6 +1018,7 @@ class ComponentBehaviorTest {
             val green = if (isDark) Color(0xFF30D158) else Color(0xFF34C759)
             val background = defaultGlassColors(isDark).elevatedBackground
             assertColor(green, trackColor("switch"))
+            assertColor(if (isDark) Color(0xFF59595E) else Color(0xFFC5C5C7), trackColor("off-switch", .9f))
             assertColor(Color.Cyan, trackColor("tinted-switch"))
             val halfGreen = Color((green.red + background.red) / 2f,
                 (green.green + background.green) / 2f, (green.blue + background.blue) / 2f)
@@ -928,6 +1063,56 @@ class ComponentBehaviorTest {
         rule.onNodeWithTag("disabled-slider").assertIsNotEnabled()
             .performSemanticsAction(SemanticsActions.SetProgress) { it(0.9f) }
         rule.runOnIdle { assertEquals(0, disabledCalls) }
+    }
+
+    @Test fun liftedSliderSamplesBothEndpointsInLtrAndRtl() {
+        assumeTrue(supportsLiquidGlassShaders())
+        var value by mutableFloatStateOf(0.5f)
+        var direction by mutableStateOf(LayoutDirection.Ltr)
+        var sampledCenter = Float.NaN
+        var sampledWidth = 0
+        val scene = object : Backdrop {
+            override val isCoordinatesDependent = true
+
+            override fun DrawScope.drawBackdrop(
+                density: Density,
+                coordinates: LayoutCoordinates?,
+                layerBlock: (GraphicsLayerScope.() -> Unit)?,
+            ) {
+                if (coordinates != null && coordinates.isAttached) {
+                    sampledWidth = coordinates.size.width
+                    sampledCenter = coordinates.localToRoot(Offset(sampledWidth / 2f, 0f)).x
+                }
+                drawRect(Color.Gray)
+            }
+        }
+        rule.setContent {
+            GlasmioTheme {
+                CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                    Box(Modifier.padding(horizontal = 16.dp)) {
+                        GlasmioSlider(value, { value = it }, Modifier.width(200.dp).testTag("sampling-slider"), backdrop = scene)
+                    }
+                }
+            }
+        }
+        val slider = rule.onNodeWithTag("sampling-slider")
+        val thumbWidth = with(rule.density) { 37.dp.roundToPx() }
+        for (layout in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {
+            rule.runOnIdle { direction = layout; value = 0.5f }
+            val bounds = slider.fetchSemanticsNode().boundsInRoot
+            slider.performTouchInput { down(center); moveTo(Offset(1f, centerY)) }
+            rule.runOnIdle {
+                assertEquals(if (layout == LayoutDirection.Ltr) 0f else 1f, value, 0f)
+                assertTrue(sampledWidth > thumbWidth)
+                assertEquals(bounds.left + thumbWidth / 2f, sampledCenter, 1f)
+            }
+            slider.performTouchInput { moveTo(Offset(width - 1f, centerY)) }
+            rule.runOnIdle {
+                assertEquals(if (layout == LayoutDirection.Ltr) 1f else 0f, value, 0f)
+                assertEquals(bounds.right - thumbWidth / 2f, sampledCenter, 1f)
+            }
+            slider.performTouchInput { up() }
+        }
     }
 
     @Test fun stepperStopsAtRangeAndIntegerLimits() {
@@ -1199,6 +1384,89 @@ class ComponentBehaviorTest {
         }
     }
 
+    @Test fun pageFlingMovesOnReleaseAndHandsOffAtTheEdgeWithoutStretchingUnderAParent() {
+        val state = LazyListState()
+        val clock = rule.mainClock
+        var crossing: Long? = null
+        var handoff: Long? = null
+        val parent = object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.SideEffect && available.y < -.5f && crossing == null) {
+                    crossing = clock.currentTime
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                handoff = clock.currentTime
+                repeat(6) { withFrameNanos { } }
+                return available
+            }
+        }
+        content {
+            GlasmioListPage(Modifier.size(300.dp, 312.dp).nestedScroll(parent).testTag("page"), state = state) {
+                items(10) { Spacer(Modifier.fillMaxWidth().height(52.dp).testTag("row-$it")) }
+            }
+        }
+        val page = rule.onNodeWithTag("page")
+        clock.autoAdvance = false
+        try {
+            page.performTouchInput {
+                down(Offset(centerX, height * .86f))
+                repeat(10) { moveBy(Offset(0f, -height * .053f), 16) }
+            }
+            val released = rule.onNodeWithTag("row-4").fetchSemanticsNode().positionInRoot.y
+            page.performTouchInput { up() }
+            clock.advanceTimeByFrame()
+            assertTrue(rule.onNodeWithTag("row-4").fetchSemanticsNode().positionInRoot.y < released)
+            clock.advanceTimeUntil(1000) { handoff != null }
+            assertNotNull(crossing)
+            assertEquals(crossing, handoff)
+            val bottom = page.fetchSemanticsNode().boundsInRoot.bottom
+            repeat(6) {
+                clock.advanceTimeByFrame()
+                val last = rule.onNodeWithTag("row-9").fetchSemanticsNode()
+                assertEquals(bottom, last.positionInRoot.y + last.size.height, 1f)
+            }
+        } finally {
+            clock.autoAdvance = true
+        }
+    }
+
+    @Test fun pinnedPagesCanHideAndRestoreTheScrollBarWithoutMovingTheList() {
+        var show by mutableStateOf(false)
+        var nested by mutableStateOf(false)
+        lateinit var list: LazyListState
+        content {
+            list = rememberLazyListState()
+            if (nested) {
+                GlasmioPinnedPage(title = "Items", scrollBarState = list, showScrollBar = show) { padding ->
+                    GlasmioListPage(state = list, contentPadding = padding) {
+                        items(100) { Spacer(Modifier.height(48.dp)) }
+                    }
+                }
+            } else {
+                GlasmioPinnedListPage(title = "Items", listState = list, showScrollBar = show) {
+                    items(100) { Spacer(Modifier.height(48.dp)) }
+                }
+            }
+        }
+        val bar = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
+        val body = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+        for (useNestedList in listOf(false, true)) {
+            rule.runOnIdle { nested = useNestedList }
+            bar.assertDoesNotExist()
+            body.performScrollToIndex(if (useNestedList) 50 else 20)
+            bar.assertDoesNotExist()
+            val position = rule.runOnIdle { list.firstVisibleItemIndex.also { assertTrue(it > 0) } }
+            rule.runOnIdle { show = true }
+            bar.assertExists()
+            rule.runOnIdle { show = false }
+            bar.assertDoesNotExist()
+            rule.runOnIdle { assertEquals(position, list.firstVisibleItemIndex) }
+        }
+    }
+
     @Test fun pageScrollBarLetsEdgeTapsThroughAndDragsTheListToBothEnds() {
         var clicked = -1
         lateinit var list: LazyListState
@@ -1387,6 +1655,290 @@ class ComponentBehaviorTest {
         }
     }
 
+    @Test fun listAndPreferenceRowsUseInsetsForTheirHost() {
+        var frame by mutableStateOf("bare")
+        var preference by mutableStateOf(false)
+        var withIcon by mutableStateOf(false)
+        content {
+            val row: @Composable () -> Unit = {
+                val title: @Composable () -> Unit = { Text("Option", Modifier.testTag("option-title")) }
+                val trailing: @Composable () -> Unit = { Box(Modifier.size(12.dp).testTag("option-trailing")) }
+                val modifier = Modifier.testTag("option-row")
+                if (preference) {
+                    GlasmioPreferenceEntry(
+                        modifier = modifier,
+                        title = title,
+                        icon = if (withIcon) { { SfIcon("gearshape", null) } } else null,
+                        trailingContent = trailing,
+                        showTopSeparator = false,
+                    )
+                } else {
+                    GlasmioListRow(
+                        modifier = modifier,
+                        titleContent = title,
+                        systemName = if (withIcon) "gearshape" else null,
+                        trailing = trailing,
+                        showTopSeparator = false,
+                    )
+                }
+            }
+            Box(Modifier.width(220.dp).testTag("option-host")) {
+                when (frame) {
+                    "grouped" -> GlasmioGroupedList(content = { row() })
+                    "external" -> Box(Modifier.glasmioGroupedListBackground()) {
+                        GlasmioGroupedList(framed = false) { row() }
+                    }
+                    "card" -> GlasmioCard { row() }
+                    "swipe" -> GlasmioListSwipeActions(false, {}, actions = {}, content = row)
+                    "sheet", "sheet-grouped" -> GlasmioBottomSheet(onDismissRequest = {}, fitContent = true) {
+                        if (frame == "sheet-grouped") GlasmioGroupedList { row() } else row()
+                    }
+                    else -> row()
+                }
+            }
+        }
+        for (host in listOf("bare", "grouped", "external", "card", "swipe", "sheet", "sheet-grouped")) {
+            for (isPreference in listOf(false, true)) {
+                for (hasIcon in listOf(false, true)) {
+                    rule.runOnIdle {
+                        frame = host
+                        preference = isPreference
+                        withIcon = hasIcon
+                    }
+                    val rowBounds = rule.onNodeWithTag("option-row").fetchSemanticsNode().boundsInRoot
+                    val titleLeft = rule.onNodeWithTag("option-title").fetchSemanticsNode().boundsInRoot.left
+                    val trailingRight = rule.onNodeWithTag("option-trailing").fetchSemanticsNode().boundsInRoot.right
+                    val inset = with(rule.density) {
+                        16.dp.roundToPx() +
+                            if (hasIcon) 30.dp.roundToPx() + 12.dp.roundToPx() else 0
+                    }
+                    val endInset = with(rule.density) { 16.dp.roundToPx() }
+                    val case = "host=$host preference=$isPreference icon=$hasIcon"
+                    assertEquals(case, inset.toFloat(), titleLeft - rowBounds.left, 1f)
+                    assertEquals(case, endInset.toFloat(), rowBounds.right - trailingRight, 1f)
+                    if (host == "bare") {
+                        val hostBounds = rule.onNodeWithTag("option-host").fetchSemanticsNode().boundsInRoot
+                        assertEquals(hostBounds.left, rowBounds.left, 1f)
+                        assertEquals(hostBounds.right, rowBounds.right, 1f)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun cardTitlesAndFootersAlignWithIconlessRows() {
+        content {
+            Column(Modifier.testTag("card-label-page").padding(horizontal = 16.dp)) {
+                GlasmioCardTitle("Card title")
+                GlasmioGroupedList {
+                    GlasmioListRow("Iconless option", showTopSeparator = false)
+                }
+                GlasmioGroupedTableFooter("Card footer")
+                GlasmioPreferenceGroupTitle("Preference title")
+            }
+        }
+        val page = rule.onNodeWithTag("card-label-page").fetchSemanticsNode().boundsInRoot
+        val row = rule.onNodeWithText("Iconless option", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(with(rule.density) { 36.dp.toPx() }, row.left - page.left, 0.5f)
+        fun labelStyle(label: String): TextStyle {
+            val node = rule.onNodeWithText(label, useUnmergedTree = true)
+            assertEquals(row.left, node.fetchSemanticsNode().boundsInRoot.left, 0.5f)
+            val textLayouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(textLayouts) }
+            return textLayouts.single().layoutInput.style
+        }
+        for (label in listOf("Card title", "Preference title")) {
+            val style = labelStyle(label)
+            assertEquals(17.sp, style.fontSize)
+            assertEquals(22.sp, style.lineHeight)
+            assertEquals(FontWeight(590), style.fontWeight)
+            assertEquals(defaultGlassColors(isDark = false).secondaryContent, style.color)
+        }
+        val footer = labelStyle("Card footer")
+        assertEquals(13.sp, footer.fontSize)
+        assertEquals(18.sp, footer.lineHeight)
+        assertEquals(LineHeightStyle.Default, footer.lineHeightStyle)
+        assertEquals(FontWeight.Normal, footer.fontWeight)
+        assertEquals(0.4.sp, footer.letterSpacing)
+        assertEquals(Color(0x993C3C43), footer.color)
+    }
+
+    @Test fun framedAndUnframedOptionAccessoriesUseTheirInsets() {
+        content {
+            Column {
+                for (framed in listOf(true, false)) {
+                    GlasmioGroupedList(Modifier.testTag("group-$framed"), framed = framed) {
+                        GlasmioListRow("Plain-$framed")
+                        GlasmioListRow("Title-$framed", systemName = "house", detail = "Value-$framed")
+                        GlasmioListRow("Arrow-$framed", detail = "Arrow value-$framed", showDisclosure = true)
+                        GlasmioListRow("Icon-$framed", trailing = {
+                            SfIcon("checkmark", "Check-$framed", modifier = Modifier.testTag("check-$framed"))
+                        })
+                        GlasmioListRow("Switch-$framed", trailing = {
+                            GlasmioSwitch(false, {}, Modifier.testTag("switch-$framed"))
+                        })
+                        GlasmioListRow("Disabled-$framed", enabled = false, trailing = {
+                            GlasmioSwitch(true, {}, Modifier.testTag("disabled-row-switch-$framed"), enabled = false)
+                        })
+                        GlasmioListRow("Stepper-$framed", trailing = {
+                            GlasmioStepper(0, {}, Modifier.testTag("stepper-$framed"))
+                        })
+                        GlasmioListRow("Pill-$framed", trailing = {
+                            GlasmioListValuePill("Date", {}, Modifier.testTag("pill-$framed"))
+                        })
+                        GlasmioTextField("", {}, placeholder = "Field-$framed")
+                    }
+                }
+            }
+        }
+        fun bounds(tag: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        fun textBounds(value: String) = rule.onNodeWithText(value, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        with(rule.density) {
+            for (framed in listOf(true, false)) {
+                val group = bounds("group-$framed")
+                assertEquals(20.dp.toPx(), textBounds("Plain-$framed").left - group.left, 0.5f)
+                assertEquals(60.dp.toPx(), textBounds("Title-$framed").left - group.left, 0.5f)
+                assertEquals(20.dp.toPx(), group.right - textBounds("Value-$framed").right, 0.5f)
+                assertEquals(12.dp.toPx(), group.right - 30.dp.toPx() - textBounds("Arrow value-$framed").right, 0.5f)
+                assertEquals(22.dp.toPx(), group.right - bounds("check-$framed").right, 0.5f)
+                assertEquals(18.dp.toPx(), group.right - bounds("switch-$framed").right, 0.5f)
+                assertEquals(18.dp.toPx(), group.right - bounds("disabled-row-switch-$framed").right, 0.5f)
+                assertEquals(18.dp.toPx(), group.right - bounds("stepper-$framed").right, 0.5f)
+                assertEquals(18.dp.toPx(), group.right - bounds("pill-$framed").right, 0.5f)
+                assertEquals(20.dp.toPx(), textBounds("Field-$framed").left - group.left, 0.5f)
+            }
+        }
+    }
+
+    @Test fun optionAdjustmentSitsBelowLabelsWithCardInsets() {
+        content {
+            GlasmioGroupedList(Modifier.testTag("adjustment-card")) {
+                GlasmioListRow(
+                    title = "Adjustment title",
+                    subtitle = "Adjustment subtitle",
+                    systemName = "house",
+                    adjustment = {
+                        GlasmioSlider(0.5f, {}, Modifier.fillMaxWidth().testTag("row-adjustment"))
+                    },
+                )
+            }
+        }
+        val card = rule.onNodeWithTag("adjustment-card").fetchSemanticsNode().boundsInRoot
+        val title = rule.onNodeWithText("Adjustment title", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val subtitle = rule.onNodeWithText("Adjustment subtitle", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val slider = rule.onNodeWithTag("row-adjustment", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        with(rule.density) {
+            assertEquals(60.dp.toPx(), title.left - card.left, 0.5f)
+            assertEquals(title.left, subtitle.left, 0.5f)
+            assertEquals(20.dp.toPx(), slider.left - card.left, 0.5f)
+            assertEquals(20.dp.toPx(), card.right - slider.right, 0.5f)
+            assertEquals(12.dp.toPx(), card.bottom - slider.bottom, 0.5f)
+            assertEquals(12.dp.toPx(), title.top - card.top, 0.5f)
+            assertTrue(slider.top >= subtitle.bottom)
+        }
+    }
+
+    @Test fun darkSwipeRowUsesCardColorAndLeavesItsCornersTransparent() {
+        val pageColor = 0xFF141824.toInt()
+        content {
+            GlasmioTheme(isDark = true) {
+                Box(Modifier.width(220.dp).background(Color(pageColor)).testTag("swipe-page")) {
+                    GlasmioListSwipeActions(false, {}, actions = {}) {
+                        Spacer(Modifier.height(52.dp))
+                    }
+                }
+            }
+        }
+        val bitmap = rule.onNodeWithTag("swipe-page").captureToImage().asAndroidBitmap()
+        assertEquals(0xFF1C1C1E.toInt(), bitmap.getPixel(bitmap.width / 2, bitmap.height / 2))
+        assertEquals(pageColor, bitmap.getPixel(1, 1))
+    }
+
+    @Test fun optionAccessoriesKeepTwelveDpBeforeDisclosureSlot() {
+        content {
+            GlasmioGroupedList(Modifier.width(300.dp).testTag("accessory-group")) {
+                GlasmioListRow("Detail row", detail = "Detail value", showDisclosure = true)
+                GlasmioListRow("Trailing row", trailing = { Text("Trailing value") }, showDisclosure = true)
+                GlasmioListRow("Icon row", detail = "Icon detail", showDisclosure = true, trailing = {
+                    SfIcon("star", "Star", modifier = Modifier.testTag("accessory-star"), size = 22.dp)
+                })
+            }
+        }
+        val group = rule.onNodeWithTag("accessory-group").fetchSemanticsNode().boundsInRoot
+        fun textBounds(value: String) = rule.onNodeWithText(value, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val star = rule.onNodeWithTag("accessory-star", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        with(rule.density) {
+            val arrowStart = group.right - 30.dp.toPx()
+            assertEquals(12.dp.toPx(), arrowStart - textBounds("Detail value").right, 0.5f)
+            assertEquals(12.dp.toPx(), arrowStart - textBounds("Trailing value").right, 0.5f)
+            assertEquals(12.dp.toPx(), arrowStart - star.right, 0.5f)
+            assertEquals(12.dp.toPx(), star.left - textBounds("Icon detail").right, 0.5f)
+        }
+    }
+
+    @Test fun swipeRowUsesTheSameInsetsAsAFramedGroup() {
+        content {
+            Column(Modifier.width(300.dp)) {
+                GlasmioGroupedList {
+                    GlasmioListRow("Reference", modifier = Modifier.testTag("reference-option"),
+                        subtitle = "Subtitle", detail = "Reference detail", showDisclosure = true)
+                }
+                GlasmioListSwipeActions(revealed = false, onRevealedChange = {}, actions = {}) {
+                    GlasmioListRow("Swipe", modifier = Modifier.testTag("swipe-option"),
+                        subtitle = "Subtitle", detail = "Swipe detail", showDisclosure = true)
+                }
+            }
+        }
+        val reference = rule.onNodeWithTag("reference-option").fetchSemanticsNode().boundsInRoot
+        val swipe = rule.onNodeWithTag("swipe-option").fetchSemanticsNode().boundsInRoot
+        val referenceTitle = rule.onNodeWithText("Reference", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val swipeTitle = rule.onNodeWithText("Swipe", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val referenceDetail = rule.onNodeWithText("Reference detail", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val swipeDetail = rule.onNodeWithText("Swipe detail", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(referenceTitle.left - reference.left, swipeTitle.left - swipe.left, 0.5f)
+        assertEquals(reference.right - referenceDetail.right, swipe.right - swipeDetail.right, 0.5f)
+    }
+
+    @Test fun disclosureGlyphKeepsItsPositionForDifferentRowContents() {
+        content {
+            GlasmioGroupedList(Modifier.width(300.dp)) {
+                GlasmioListRow("First", showTopSeparator = false)
+                GlasmioListRow("Title", modifier = Modifier.testTag("disclosure-subtitle"),
+                    subtitle = "Subtitle", detail = "Detail", systemName = "house",
+                    trailing = { SfIcon("star", null, size = 22.dp) }, showDisclosure = true)
+                GlasmioListRow("A long row title stays inside its layout and truncates cleanly",
+                    modifier = Modifier.testTag("disclosure-long"), onClick = {})
+                GlasmioListRow("Liquid Glass", modifier = Modifier.testTag("disclosure-settings"),
+                    trailing = { Text("Default") }, showDisclosure = true, onClick = {})
+                GlasmioListRow("Last")
+            }
+        }
+        val images = listOf("disclosure-subtitle", "disclosure-long", "disclosure-settings").map {
+            rule.onNodeWithTag(it).captureToImage().toPixelMap()
+        }
+        with(rule.density) {
+            val start = 42.dp.roundToPx()
+            val end = 20.dp.roundToPx()
+            val halfHeight = 10.dp.roundToPx()
+            val reference = images.first()
+            val background = reference[reference.width - 8.dp.roundToPx(), reference.height / 2]
+            var contrast = 0f
+            var difference = 0f
+            var samples = 0
+            for (x in end..start) for (y in -halfHeight..halfHeight) {
+                val expected = reference[reference.width - x, reference.height / 2 + y]
+                contrast += kotlin.math.abs(expected.red - background.red)
+                for (other in images.drop(1)) {
+                    val actual = other[other.width - x, other.height / 2 + y]
+                    difference += kotlin.math.abs(actual.red - expected.red)
+                    samples++
+                }
+            }
+            assertTrue("The comparison must include the disclosure glyph", contrast > 1f)
+            assertTrue("Disclosure glyphs must render at the same horizontal position", difference / samples < 0.02f)
+        }
+    }
+
     @Test fun disclosureRowWrapsItsWholeSubtitleAndKeepsCompactRowsAtTheirUsualHeight() {
         val description = "重启系统设置、系统界面、小米蓝牙和设备互联，需要 Root 权限"
         var clicks = 0
@@ -1568,6 +2120,37 @@ class ComponentBehaviorTest {
         }
     }
 
+    @Test fun nestedCardSeparatorUsesTheFramedGroupInset() {
+        content {
+            Column {
+                for (framed in listOf(true, false)) {
+                    GlasmioGroupedList(Modifier.width(220.dp).testTag("nested-group-$framed"), framed = framed) {
+                        GlasmioCard(Modifier.fillMaxWidth().height(52.dp)) {}
+                        GlasmioCard(Modifier.fillMaxWidth().height(52.dp).testTag("nested-card-$framed")) {}
+                    }
+                }
+            }
+        }
+        fun contrastAt(framed: Boolean, distanceFromEnd: Dp): Float {
+            val group = rule.onNodeWithTag("nested-group-$framed")
+            val groupBounds = group.fetchSemanticsNode().boundsInRoot
+            val cardBounds = rule.onNodeWithTag("nested-card-$framed").fetchSemanticsNode().boundsInRoot
+            val pixels = group.captureToImage().toPixelMap()
+            val x = pixels.width - with(rule.density) { distanceFromEnd.roundToPx() }
+            val y = (cardBounds.top - groupBounds.top).toInt()
+            val reference = pixels[x, (y + with(rule.density) { 4.dp.roundToPx() }).coerceAtMost(pixels.height - 1)]
+            return (-2..2).maxOf { delta ->
+                val actual = pixels[x, (y + delta).coerceIn(0, pixels.height - 1)]
+                (kotlin.math.abs(actual.red - reference.red) + kotlin.math.abs(actual.green - reference.green) +
+                    kotlin.math.abs(actual.blue - reference.blue)) / 3f
+            }
+        }
+        assertTrue(contrastAt(true, 18.dp) < 0.01f)
+        assertTrue(contrastAt(true, 24.dp) > 0.02f)
+        assertTrue(contrastAt(false, 18.dp) < 0.01f)
+        assertTrue(contrastAt(false, 24.dp) > 0.02f)
+    }
+
     @Test fun groupedPreferenceSeparatorIsVisibleAndKeepsTheOuterGutterClear() {
         var secondEnabled by mutableStateOf(true)
         content {
@@ -1622,6 +2205,9 @@ class ComponentBehaviorTest {
             }, { it })
         }
         rule.onNodeWithText("Default").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        val popupRow = hasAnyAncestor(isPopup()) and hasClickAction()
+        rule.onNode(popupRow and hasText("Default")).assertIsSelected()
+        rule.onNode(popupRow and hasText("Recent")).assertIsNotSelected()
         rule.onNodeWithText("Recent").assertIsDisplayed().performClick()
         rule.waitUntil(10_000) { rule.onAllNodesWithText("Default").fetchSemanticsNodes().isEmpty() }
         rule.runOnIdle { assertEquals(1, commits) }
@@ -1661,9 +2247,304 @@ class ComponentBehaviorTest {
         assertEquals(titleLeft("By name"), titleLeft("By date"), 1f)
         assertEquals(titleLeft("By name"), titleLeft("Cancel"), 1f)
         rule.runOnIdle { rows[0] = name }
-        assertEquals(titleLeft("By name"), titleLeft("By date"), 1f)
-        assertEquals(titleLeft("By name"), titleLeft("Cancel"), 1f)
+        val iconAndGap = with(rule.density) { (20.dp.roundToPx() + 12.dp.roundToPx()).toFloat() }
+        assertEquals(iconAndGap, titleLeft("By name") - titleLeft("By date"), 1f)
+        assertEquals(titleLeft("By date"), titleLeft("Cancel"), 1f)
         rule.runOnIdle { assertTrue(iconComposed) }
+    }
+
+    @Test fun cascadingMenuMovesOneTriggerThroughOpenAndClose() {
+        var iconMounts = 0
+        var nameSelections = 0
+        val assets = rule.activity.assets
+        val typography = if ("glasmio_symbols.ttf" in assets.list("").orEmpty()) {
+            sampleTypography(NativeFont.Builder(assets, "glasmio_symbols.ttf").build(), null)
+        } else null
+        lateinit var resolver: FontFamily.Resolver
+        val sortBy = GlasmioCascadingMenuItem(
+            title = "Sort By",
+            children = listOf(
+                GlasmioCascadingMenuItem("Name", onClick = { nameSelections++ }),
+                GlasmioCascadingMenuItem("Recent"),
+            ),
+            icon = {
+                DisposableEffect(Unit) {
+                    iconMounts++
+                    onDispose { }
+                }
+                Box(Modifier.size(20.dp))
+            },
+        )
+        content {
+            resolver = LocalFontFamilyResolver.current
+            GlasmioTheme(
+                typography = typography ?: MaterialTheme.typography,
+                appearance = GlassAppearance(reduceTransparency = true),
+            ) {
+                val anchor = with(LocalDensity.current) {
+                    androidx.compose.ui.geometry.Rect(80.dp.toPx(), 120.dp.toPx(), 144.dp.toPx(), 184.dp.toPx())
+                }
+                GlasmioCascadingMenu(
+                    anchorBounds = anchor,
+                    headerActions = listOf(GlasmioCascadingMenuItem("First")),
+                    items = listOf(sortBy, GlasmioCascadingMenuItem("Favorite", systemName = "heart")),
+                    title = "Options", expandedDescription = "Expanded", collapsedDescription = "Collapsed",
+                    onDismiss = {},
+                )
+            }
+        }
+        fun titleLeft(label: String) = rule.onNodeWithText(label, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.left
+        val triggerTitle = rule.onNodeWithText("Sort By", useUnmergedTree = true)
+        val originalTitleId = triggerTitle.fetchSemanticsNode().id
+        fun titleTop() = triggerTitle.fetchSemanticsNode().boundsInRoot.top
+        val transitions = mutableListOf<List<TextLayoutResult>>()
+        fun titleLayout(label: String): TextLayoutResult {
+            val layouts = mutableListOf<TextLayoutResult>()
+            rule.onNodeWithText(label, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single()
+        }
+        fun triggerLayout(): TextLayoutResult {
+            val result = titleLayout("Sort By")
+            assertEquals(originalTitleId, triggerTitle.fetchSemanticsNode().id)
+            return result
+        }
+        fun toggleSubmenuAndCheckMotion(opening: Boolean) {
+            val startTop = titleTop()
+            val animatedTops = mutableListOf<Float>()
+            val before = triggerLayout()
+            val frames = mutableListOf(before)
+            rule.mainClock.autoAdvance = false
+            try {
+                rule.onNode(hasText("Sort By") and hasClickAction()).performClick()
+                rule.mainClock.advanceTimeByFrame()
+                val first = triggerLayout()
+                if (opening) {
+                    rule.onNode(
+                        SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"),
+                        useUnmergedTree = true,
+                    ).assertExists()
+                    assertEquals(before.layoutInput.style, first.layoutInput.style)
+                    assertEquals(before.getLineRight(0), first.getLineRight(0), 0.01f)
+                }
+                frames += first
+                repeat(26) { index ->
+                    rule.mainClock.advanceTimeByFrame()
+                    if (index >= 12) rule.mainClock.advanceTimeByFrame()
+                    if (index < 6) animatedTops += titleTop()
+                    frames += triggerLayout()
+                }
+            } finally {
+                rule.mainClock.autoAdvance = true
+            }
+            frames += triggerLayout()
+            transitions += frames
+            val endTop = titleTop()
+            val headingRange = (minOf(startTop, endTop) - 2f)..(maxOf(startTop, endTop) + 2f)
+            animatedTops.forEach { top ->
+                assertTrue("Submenu heading must stay between $startTop and $endTop, was $top", top in headingRange)
+            }
+        }
+
+        val iconAndGap = with(rule.density) { (20.dp.roundToPx() + 12.dp.roundToPx()).toFloat() }
+        assertEquals(titleLeft("Favorite"), titleLeft("Sort By"), 1f)
+        val ordinaryTitleStyle = titleLayout("Favorite").layoutInput.style
+        val header = titleLayout("First")
+        assertEquals(FontWeight.Normal, header.layoutInput.style.fontWeight)
+        assertEquals(FontWeight.Normal, ordinaryTitleStyle.fontWeight)
+        assertEquals(ordinaryTitleStyle, triggerLayout().layoutInput.style)
+        toggleSubmenuAndCheckMotion(opening = true)
+        rule.onNodeWithText("Name").assertIsDisplayed()
+        assertEquals(iconAndGap, titleLeft("Sort By") - titleLeft("Name"), 1f)
+        assertEquals(titleLeft("Name"), titleLeft("Recent"), 1f)
+        toggleSubmenuAndCheckMotion(opening = false)
+        rule.onNodeWithText("Name").assertDoesNotExist()
+        assertEquals(ordinaryTitleStyle, triggerLayout().layoutInput.style)
+        toggleSubmenuAndCheckMotion(opening = true)
+        rule.onNodeWithText("Name").assertIsDisplayed()
+        rule.onNodeWithText("Name").assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnLongClick))
+        val trigger = rule.onNode(hasText("Sort By") and hasClickAction())
+        repeat(2) {
+            trigger.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
+                .performTouchInput {
+                    down(center)
+                    move(delayMillis = viewConfiguration.longPressTimeoutMillis + 100)
+                }
+            try {
+                rule.onNodeWithText("Name").assertDoesNotExist()
+            } finally {
+                trigger.performTouchInput { up() }
+            }
+            trigger.performTouchInput { longClick() }
+            rule.onNodeWithText("Name").assertIsDisplayed()
+        }
+        rule.mainClock.autoAdvance = false
+        try {
+            trigger.performClick()
+            val name = rule.onNodeWithText("Name")
+            // Down lands on the old heading after most of the close animation has run.
+            rule.mainClock.advanceTimeBy(600)
+            name.assertExists()
+            var longPressTimeout = 0L
+            trigger.performTouchInput {
+                longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                down(center)
+            }
+            try {
+                // The parent gets its row back while the same finger is still down.
+                rule.mainClock.advanceTimeBy(176)
+                name.assertDoesNotExist()
+                rule.mainClock.advanceTimeBy(longPressTimeout + 640)
+                name.assertIsDisplayed()
+            } finally {
+                trigger.performTouchInput { up() }
+            }
+            rule.mainClock.advanceTimeBy(800)
+            name.assertIsDisplayed()
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        rule.runOnIdle { assertEquals(1, iconMounts) }
+        fun nativeWeightAndAdvance(frame: TextLayoutResult): Pair<Float, Float> {
+            val style = frame.layoutInput.style
+            val paint = android.graphics.Paint().apply {
+                typeface = resolver.resolve(style.fontFamily, requireNotNull(style.fontWeight), FontStyle.Normal)
+                    .value as Typeface
+                textSize = 64f
+                isSubpixelText = true
+                isLinearText = true
+            }
+            val text = frame.layoutInput.text.text
+            val glyphs = TextRunShaper.shapeTextRun(text, 0, text.length, 0, text.length, 0f, 0f, false, paint)
+            val font = glyphs.getFont(0)
+            val axes = font.axes.orEmpty().associate { it.tag to it.styleValue }
+            if (typography != null && style.fontFamily !is FontListFontFamily) {
+                assertEquals(17f, requireNotNull(axes["opsz"]), 0.001f)
+            }
+            return (axes["wght"] ?: font.style.weight.toFloat()) to glyphs.advance
+        }
+        val shapedTransitions = rule.runOnIdle {
+            if (typography != null) assertEquals(400f, nativeWeightAndAdvance(header).first, 0.01f)
+            transitions.map { frames -> frames.map(::nativeWeightAndAdvance) }
+        }
+        val weights = shapedTransitions.map { frames -> frames.map { it.first } }
+        val regularWeight = weights.first().first()
+        val expandedWeight = weights.first().last()
+        if (typography != null) {
+            val opening = shapedTransitions.first()
+            assertEquals(600f, opening.last().first, 0.01f)
+            val regularAdvance = opening.first().second
+            val expandedAdvance = opening.last().second
+            assertTrue(opening.any { (_, advance) -> advance > regularAdvance && advance < expandedAdvance })
+        }
+        weights.forEachIndexed { index, motion ->
+            val opening = index != 1
+            assertEquals(if (opening) regularWeight else expandedWeight, motion.first(), 0.01f)
+            assertEquals(if (opening) expandedWeight else regularWeight, motion.last(), 0.01f)
+            if (regularWeight == expandedWeight) {
+                assertTrue(motion.all { it == regularWeight })
+            } else {
+                assertEquals(400f, regularWeight, 0.01f)
+                assertEquals(600f, expandedWeight, 0.01f)
+                assertTrue(motion.any { it > regularWeight + 1f && it < expandedWeight - 1f })
+            }
+            val maximumStep = (expandedWeight - regularWeight) * 0.25f
+            motion.zipWithNext().forEach { (before, after) ->
+                val step = if (opening) after - before else before - after
+                assertTrue("Unexpected font weight step: $before to $after", step in -0.05f..maximumStep)
+            }
+        }
+        transitions.flatten().forEach { frame ->
+            assertEquals(ordinaryTitleStyle.letterSpacing, frame.layoutInput.style.letterSpacing)
+            assertEquals(TextMotion.Animated, frame.layoutInput.style.textMotion)
+        }
+        val name = rule.onNodeWithText("Name")
+        val headingCenter = trigger.fetchSemanticsNode().boundsInRoot.center
+        val nameCenter = name.fetchSemanticsNode().boundsInRoot.center
+        name.performTouchInput {
+            down(center)
+            moveBy(headingCenter - nameCenter)
+        }
+        try {
+            rule.mainClock.advanceTimeBy(600)
+            name.assertDoesNotExist()
+        } finally {
+            trigger.performTouchInput { up() }
+        }
+        name.assertDoesNotExist()
+        trigger.assertIsDisplayed()
+
+        val collapsedCenter = trigger.fetchSemanticsNode().boundsInRoot.center
+        trigger.performTouchInput {
+            down(center)
+            move(delayMillis = viewConfiguration.longPressTimeoutMillis + 100)
+        }
+        try {
+            rule.mainClock.advanceTimeBy(800)
+            val expandedNameCenter = name.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center
+            trigger.performTouchInput { moveBy(expandedNameCenter - collapsedCenter) }
+        } finally {
+            trigger.performTouchInput { up() }
+        }
+        rule.waitUntil(5_000) { rule.onAllNodesWithText("Sort By").fetchSemanticsNodes().isEmpty() }
+        rule.runOnIdle { assertEquals(1, nameSelections) }
+    }
+
+    @Test fun cascadingMenuKeepsTheButtonsDragThroughBothDisclosureDirections() {
+        val anchor = GlasmioMenuAnchorState()
+        var open by mutableStateOf(false)
+        var selected = 0
+        val items = listOf(
+            GlasmioCascadingMenuItem("Sort By", children = listOf(GlasmioCascadingMenuItem("Name"))),
+            GlasmioCascadingMenuItem("Favorite", onClick = { selected++ }),
+        )
+        content {
+            GlasmioButton(
+                onClick = { open = true },
+                modifier = Modifier.testTag("cascading-drag-button")
+                    .glasmioMenuAnchor(anchor, onOpenMenu = { open = true }),
+            ) { Text("Open options") }
+            if (open) {
+                GlasmioCascadingMenu(
+                    anchorBounds = anchor.bounds, menuAnchorState = anchor, items = items,
+                    title = "Options", expandedDescription = "Expanded", collapsedDescription = "Collapsed",
+                    onDismiss = { open = false },
+                )
+            }
+        }
+        fun SemanticsNodeInteraction.screenCenter(): Offset {
+            val node = fetchSemanticsNode()
+            return node.positionOnScreen + (node.boundsInRoot.center - node.positionInRoot)
+        }
+        val button = rule.onNodeWithTag("cascading-drag-button")
+        val heading = rule.onNodeWithText("Sort By")
+        val child = rule.onNodeWithText("Name")
+        var finger = button.screenCenter()
+        fun slideTo(target: SemanticsNodeInteraction) {
+            val next = target.screenCenter()
+            button.performTouchInput { moveBy(next - finger) }
+            finger = next
+        }
+        button.performTouchInput {
+            down(center)
+            move(delayMillis = viewConfiguration.longPressTimeoutMillis + 100)
+        }
+        try {
+            heading.assertIsDisplayed()
+            slideTo(heading)
+            rule.mainClock.advanceTimeBy(900)
+            child.assertIsDisplayed()
+            slideTo(child)
+            slideTo(heading)
+            rule.mainClock.advanceTimeBy(900)
+            child.assertDoesNotExist()
+            slideTo(rule.onNodeWithText("Favorite"))
+        } finally {
+            button.performTouchInput { up() }
+        }
+        rule.waitUntil(5_000) { !open }
+        rule.runOnIdle { assertEquals(1, selected) }
     }
 
     @Test fun openSubmenuFollowsLiveEntriesAndReleasesItsParentWhenRemoved() {
@@ -1671,11 +2552,16 @@ class ComponentBehaviorTest {
         val second = GlasmioCascadingMenuItem("Second", children = listOf(GlasmioCascadingMenuItem("Second child")))
         val items = mutableStateListOf(first, second)
         var executions = 0
+        var expectedHeaderFontSize = TextUnit.Unspecified
         content {
+            expectedHeaderFontSize = IosTypography.footnote.fontSize
             GlasmioCascadingMenu(
                 anchorBounds = androidx.compose.ui.geometry.Rect(80f, 120f, 144f, 184f),
                 items = items,
-                headerActions = listOf(GlasmioCascadingMenuItem("Sort by release", checked = true), GlasmioCascadingMenuItem("Filter")),
+                headerActions = listOf(
+                    GlasmioCascadingMenuItem("Sort by release", systemName = "arrowshape.left", checked = true),
+                    GlasmioCascadingMenuItem("Filter"),
+                ),
                 title = "Edit", expandedDescription = "Expanded", collapsedDescription = "Collapsed",
                 onDismiss = {},
             )
@@ -1684,7 +2570,13 @@ class ComponentBehaviorTest {
         rule.onNodeWithText("Sort by release", useUnmergedTree = true)
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val label = layouts.single()
+        assertEquals(expectedHeaderFontSize, label.layoutInput.style.fontSize)
+        assertEquals(FontWeight.Normal, label.layoutInput.style.fontWeight)
         val windowWidth = rule.activity.resources.displayMetrics.widthPixels / rule.density.density
+        if (rule.density.fontScale <= 1f) {
+            val actionHeight = rule.onNode(hasText("Sort by release") and hasClickAction()).fetchSemanticsNode().boundsInRoot.height
+            with(rule.density) { assertTrue(actionHeight in 48.dp.toPx()..68.dp.toPx()) }
+        }
         if (windowWidth >= 360f && rule.density.fontScale <= 1f) assertFalse(label.isLineEllipsized(0))
         rule.onNodeWithText("Second").performClick()
         rule.onNodeWithText("Second child").assertIsDisplayed()
@@ -1708,9 +2600,13 @@ class ComponentBehaviorTest {
         val anchor = GlasmioMenuAnchorState()
         var expanded by mutableStateOf(false)
         var drawnWidth = 0f
+        var triggerTop = Float.NaN
+        var menuTop = Float.NaN
         content {
             GlassSurface(
-                modifier = Modifier.size(44.dp).testTag("menu-anchor").glasmioMenuAnchor(anchor),
+                modifier = Modifier.offset(y = 40.dp).size(44.dp).testTag("menu-anchor")
+                    .onGloballyPositioned { triggerTop = it.localToScreen(Offset.Zero).y }
+                    .glasmioMenuAnchor(anchor),
                 onVisualBoundsChanged = { bounds, _ -> drawnWidth = bounds.width },
                 onClick = { expanded = true },
             ) {}
@@ -1718,14 +2614,15 @@ class ComponentBehaviorTest {
                 expanded = expanded,
                 onExpandedChange = { expanded = it },
                 itemCount = 1,
-                externalAnchorBounds = anchor.bounds,
                 menuAnchorState = anchor,
+                onMenuBoundsChanged = { menuTop = it.top },
                 anchor = {},
             ) { backdrop, close ->
                 GlasmioMenuItem("Close menu", close, backdrop = backdrop)
             }
         }
         val resting = rule.runOnIdle { requireNotNull(anchor.liveBounds) }
+        val restingTop = rule.runOnIdle { triggerTop }
         val button = rule.onNodeWithTag("menu-anchor")
         rule.mainClock.autoAdvance = false
         val pressed = try {
@@ -1741,10 +2638,59 @@ class ComponentBehaviorTest {
             rule.mainClock.autoAdvance = true
         }
         rule.waitUntil(10_000) { anchor.isLiveSourceHidden }
-        rule.runOnIdle { assertEquals(pressed, anchor.bounds) }
+        rule.runOnIdle {
+            assertEquals(pressed, anchor.bounds)
+            assertEquals("The popup aligns with the resting trigger", restingTop, menuTop, 1f)
+        }
         rule.onNodeWithText("Close menu").performClick()
         rule.waitUntil(10_000) { !anchor.isAcquired }
         rule.runOnIdle { assertEquals(resting, anchor.liveBounds) }
+    }
+
+    @Test fun iconlessMenuTitleStartsAtTheIconInsetByDefault() {
+        content {
+            GlasmioContextMenu(visible = true, itemCount = 3, compact = true) { backdrop ->
+                GlasmioMenuItem("Text only", {}, backdrop = backdrop)
+                GlasmioMenuItem("With icon", {}, systemName = "heart", backdrop = backdrop)
+                GlasmioMenuItem("Reserved icon space", {}, backdrop = backdrop, reserveIconSpace = true)
+            }
+        }
+        fun titleLeft(label: String) = rule.onNodeWithText(label, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.left
+
+        val iconAndGap = with(rule.density) { (20.dp.roundToPx() + 12.dp.roundToPx()).toFloat() }
+        assertEquals(iconAndGap, titleLeft("With icon") - titleLeft("Text only"), 1f)
+        assertEquals(titleLeft("With icon"), titleLeft("Reserved icon space"), 1f)
+    }
+
+    @Test fun menuCheckmarkInkStartsOneDpBeforeTheDividerInset() {
+        var direction by mutableStateOf(LayoutDirection.Ltr)
+        content {
+            GlasmioTheme(isDark = false) {
+                CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                    Column(Modifier.width(180.dp).background(Color.White).testTag("checkmark-divider")) {
+                        GlasmioMenuItem("Selected", {}, checked = true, reserveIconSpace = false)
+                        GlasmioMenuSeparator()
+                    }
+                }
+            }
+        }
+        val fixture = rule.onNodeWithTag("checkmark-divider")
+        val rowHeight = with(rule.density) { 44.dp.roundToPx() }
+        val columnWidth = with(rule.density) { 34.dp.roundToPx() }
+        val shift = with(rule.density) { 1.dp.roundToPx() }
+        for (layoutDirection in listOf(LayoutDirection.Ltr, LayoutDirection.Rtl)) {
+            rule.runOnIdle { direction = layoutDirection }
+            val pixels = fixture.captureToImage().toPixelMap()
+            fun inkStart(rows: IntRange): Float {
+                val offset = (0 until columnWidth).first { offset ->
+                    val x = if (layoutDirection == LayoutDirection.Ltr) offset else pixels.width - 1 - offset
+                    rows.any { y -> pixels[x, y].red < 0.96f }
+                }
+                return offset.toFloat()
+            }
+            assertEquals(inkStart(rowHeight until pixels.height) - shift, inkStart(0 until rowHeight), 1f)
+        }
     }
 
     @Test fun popupContentChangesKeepTheSameInkAsAFreshMenu() {
@@ -1916,6 +2862,7 @@ class ComponentBehaviorTest {
             GlasmioSearchBar(TextFieldValue(), {}, false, { disabledActivations++ }, {},
                 "Disabled search", "Close disabled search", Modifier.testTag("disabled-search"), enabled = false)
         }
+        rule.onNodeWithTag("search").assertHeightIsEqualTo(44.dp)
         val editable = SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
         val input = rule.onNode(hasAnyAncestor(hasTestTag("search")) and editable)
         input.performTextInput("Liquid glass")
@@ -1936,9 +2883,14 @@ class ComponentBehaviorTest {
             list = rememberLazyListState()
             scope = rememberCoroutineScope()
             GlasmioBottomSheet(onDismissRequest = {}, sheetState = sheet, modifier = Modifier.testTag("sheet"),
-                prefersScrollingExpandsWhenScrolledToEdge = scrollingExpands) {
-                Text("Sheet header", Modifier.fillMaxWidth().height(44.dp))
-                LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("sheet-list"), state = list) {
+                prefersScrollingExpandsWhenScrolledToEdge = scrollingExpands,
+                topBar = { Text("Sheet header", Modifier.fillMaxWidth().height(44.dp)) },
+            ) {
+                LazyColumn(
+                    Modifier.fillMaxWidth().weight(1f).testTag("sheet-list"),
+                    state = list,
+                    contentPadding = PaddingValues(top = LocalGlasmioSheetContentPadding.current.calculateTopPadding()),
+                ) {
                     items(40) { Text("Row $it", Modifier.fillMaxWidth().height(52.dp)) }
                 }
                 Text("Sheet footer", Modifier.fillMaxWidth().height(44.dp))
@@ -1950,7 +2902,9 @@ class ComponentBehaviorTest {
             swipe(Offset(centerX, height * 0.85f), Offset(centerX, height * 0.15f), 700)
         }
         awaitSheetDetent(sheet, GlasmioSheetValue.Large)
-        assertTrue(rule.onNodeWithText("Sheet header").fetchSemanticsNode().boundsInRoot.top < mediumTop)
+        val largeTop = rule.onNodeWithText("Sheet header").fetchSemanticsNode().boundsInRoot.top
+        val detentTravel = mediumTop - largeTop
+        assertTrue(detentTravel > 0f)
         val headerPixels = rule.onNodeWithText("Sheet header").captureToImage().toPixelMap()
         assertTrue((0 until headerPixels.height).any { y ->
             (0 until headerPixels.width).any { x ->
@@ -1968,9 +2922,46 @@ class ComponentBehaviorTest {
             assertTrue(list.firstVisibleItemIndex < 12)
             assertTrue(list.firstVisibleItemIndex > 0)
         }
-        rule.runOnIdle { scope.launch { list.scrollToItem(0) } }
-        rule.waitUntil(10_000) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }
-        rule.onNodeWithTag("sheet").performSemanticsAction(SemanticsActions.Collapse) { it() }
+        val nearTop = with(rule.density) { 24.dp.roundToPx() }
+        rule.runOnIdle { scope.launch { list.scrollToItem(0, nearTop) } }
+        rule.waitUntil(10_000) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == nearTop }
+        val largeOffset = rule.runOnIdle { sheet.offset }
+        val headerTravel = Offset(0f, detentTravel * 0.8f)
+        val sheetList = rule.onNodeWithTag("sheet-list")
+        sheetList.performTouchInput {
+            down(Offset(centerX, height * 0.2f))
+            moveBy(headerTravel, 800)
+        }
+        rule.runOnIdle {
+            assertFalse(list.canScrollBackward)
+            assertEquals(largeOffset, sheet.offset, 0.5f)
+            assertFalse(sheet.isDragging)
+        }
+        val topRow = rule.onNodeWithText("Row 0")
+        val settleGap = with(rule.density) { 2.dp.toPx() }
+        rule.mainClock.autoAdvance = false
+        try {
+            sheetList.performTouchInput { up() }
+            rule.mainClock.advanceTimeBy(48)
+            val reboundingRowTop = topRow.fetchSemanticsNode().boundsInRoot.top
+            val expandedHeader = rule.onNodeWithText("Sheet header")
+            assertTrue(reboundingRowTop > expandedHeader.fetchSemanticsNode().boundsInRoot.bottom + settleGap)
+            sheetList.performTouchInput {
+                down(Offset(centerX, height * 0.45f))
+                moveBy(Offset(0f, 2f), 16)
+            }
+            val offsetAfterPull = rule.runOnIdle { sheet.offset }
+            rule.mainClock.advanceTimeBy(500)
+            rule.runOnIdle { assertEquals(offsetAfterPull, sheet.offset, 0.5f) }
+            assertEquals(
+                expandedHeader.fetchSemanticsNode().boundsInRoot.bottom,
+                topRow.fetchSemanticsNode().boundsInRoot.top,
+                settleGap,
+            )
+            sheetList.performTouchInput { moveBy(headerTravel, 800); up() }
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
         awaitSheetDetent(sheet, GlasmioSheetValue.Medium)
         rule.onNodeWithText("Sheet footer").assertIsDisplayed()
         rule.runOnIdle { scrollingExpands = false }
@@ -1981,6 +2972,46 @@ class ComponentBehaviorTest {
             assertEquals(GlasmioSheetValue.Medium, sheet.currentValue)
             assertTrue(list.firstVisibleItemIndex > 0)
         }
+        val header = rule.onNodeWithText("Sheet header")
+        header.performTouchInput { swipe(center, center - headerTravel, 800) }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Large)
+        rule.runOnIdle { assertTrue(list.firstVisibleItemIndex > 0) }
+        header.performTouchInput { swipe(center, center + headerTravel, 800) }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Medium)
+        rule.runOnIdle { assertTrue(list.firstVisibleItemIndex > 0) }
+        header.performTouchInput { swipe(center, center - headerTravel, 800) }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Large)
+        rule.runOnIdle { scope.launch { list.scrollToItem(0) } }
+        rule.waitUntil(10_000) { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 }
+        rule.onNodeWithTag("sheet-list").performTouchInput {
+            val start = Offset(centerX, height * 0.2f)
+            swipe(start, start + headerTravel, 800)
+        }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Medium)
+
+        val mediumOffset = rule.runOnIdle { sheet.offset }
+        val mediumViewportHeight = rule.runOnIdle { list.layoutInfo.viewportSize.height }
+        val pull = sheetList.fetchSemanticsNode().boundsInRoot.height * 0.2f
+        sheetList.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, pull), 240)
+            moveBy(Offset(0f, -pull * 0.25f), 160)
+        }
+        rule.runOnIdle {
+            assertTrue(sheet.offset > mediumOffset)
+            assertFalse(list.canScrollBackward)
+        }
+        sheetList.performTouchInput {
+            moveBy(Offset(0f, -pull), 480)
+        }
+        rule.runOnIdle {
+            assertTrue(sheet.offset < mediumOffset)
+            assertFalse(list.canScrollBackward)
+            assertEquals(mediumViewportHeight, list.layoutInfo.viewportSize.height)
+        }
+        sheetList.performTouchInput { up() }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Medium)
+
         rule.onNodeWithText("Sheet header").performTouchInput {
             down(center)
             moveBy(Offset(0f, -600f), 300)
@@ -1988,6 +3019,118 @@ class ComponentBehaviorTest {
         }
         rule.waitUntil(10_000) { !sheet.isAnimationRunning && !sheet.isDragging }
         rule.runOnIdle { assertEquals(GlasmioSheetValue.Medium, sheet.currentValue) }
+    }
+
+    @Test fun sheetBodyOnlySpacesAdjacentCardGroups() {
+        lateinit var sheet: GlasmioSheetState
+        var withToolbar by mutableStateOf(false)
+        content {
+            sheet = rememberGlasmioSheetState()
+            GlasmioBottomSheet(
+                onDismissRequest = {},
+                sheetState = sheet,
+                contentNavigationBarInsets = { WindowInsets(0, 0, 0, 0) },
+                topBar = if (withToolbar) ({ Text("Sheet toolbar") }) else null,
+            ) {
+                Spacer(Modifier.fillMaxWidth().height(80.dp).testTag("group-start"))
+                GlasmioCard(Modifier.fillMaxWidth().height(32.dp).testTag("group-card")) { }
+                GlasmioGroupedList(Modifier.testTag("group-list")) {
+                    GlasmioListRow("List row", showTopSeparator = false)
+                }
+                Spacer(Modifier.height(12.dp).testTag("group-separator"))
+                GlasmioCard(Modifier.fillMaxWidth().height(32.dp).testTag("group-last")) { }
+                Box(Modifier.width(72.dp).weight(1f).align(Alignment.End).testTag("group-footer"))
+            }
+        }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Large)
+        fun bounds(tag: String) = rule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        fun assertSpacing() {
+            val start = bounds("group-start")
+            val card = bounds("group-card")
+            val list = bounds("group-list")
+            val separator = bounds("group-separator")
+            val last = bounds("group-last")
+            val footer = bounds("group-footer")
+            assertEquals(start.bottom, card.top, 0.5f)
+            assertEquals(with(rule.density) { 20.dp.roundToPx().toFloat() }, list.top - card.bottom, 0.5f)
+            assertEquals(list.bottom, separator.top, 0.5f)
+            assertEquals(separator.bottom, last.top, 0.5f)
+            assertEquals(last.bottom, footer.top, 0.5f)
+            assertEquals(last.right, footer.right, 0.5f)
+            assertTrue(footer.height > 0f)
+        }
+        assertSpacing()
+        rule.runOnIdle { withToolbar = true }
+        assertSpacing()
+    }
+
+    @OptIn(ExperimentalLayoutApi::class)
+    @Test fun expandableSheetFollowsKeyboardDetentsWithoutDismissing() {
+        lateinit var sheet: GlasmioSheetState
+        lateinit var scope: CoroutineScope
+        lateinit var hideKeyboard: () -> Unit
+        var keyboardVisible by mutableStateOf(false)
+        var avoidKeyboard by mutableStateOf(true)
+        var detentWhenInputStarted: GlasmioSheetValue? = null
+        var dismissCount = 0
+        content {
+            sheet = rememberGlasmioSheetState(skipPartiallyExpanded = false)
+            scope = rememberCoroutineScope()
+            val observeInputStart = remember(sheet) {
+                PlatformTextInputInterceptor { request, nextHandler ->
+                    if (detentWhenInputStarted == null) detentWhenInputStarted = sheet.targetValue
+                    nextHandler.startInputMethod(request)
+                }
+            }
+            InterceptPlatformTextInput(observeInputStart) {
+                GlasmioBottomSheet(
+                    onDismissRequest = { dismissCount++ },
+                    avoidKeyboard = avoidKeyboard,
+                    modifier = Modifier.testTag("ime-sheet"),
+                    sheetState = sheet,
+                ) {
+                    val keyboard = requireNotNull(LocalSoftwareKeyboardController.current)
+                    val imeVisible = WindowInsets.isImeVisible
+                    SideEffect {
+                        keyboardVisible = imeVisible
+                        hideKeyboard = keyboard::hide
+                    }
+                    var value by remember { mutableStateOf(TextFieldValue("Draft")) }
+                    GlasmioEditableText(value, { value = it }, Modifier.fillMaxWidth().testTag("sheet-editor"))
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.fillMaxWidth().height(8.dp).testTag("ime-sheet-footer"))
+                }
+            }
+        }
+
+        awaitSheetDetent(sheet, GlasmioSheetValue.Medium)
+        rule.runOnIdle { scope.launch { sheet.expand() } }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Large)
+        val sheetNode = rule.onNodeWithTag("ime-sheet")
+        val footer = rule.onNodeWithTag("ime-sheet-footer")
+        val bottomWithoutKeyboard = sheetNode.fetchSemanticsNode().boundsInRoot.bottom
+        val footerWithoutKeyboard = footer.fetchSemanticsNode().boundsInRoot.bottom
+        rule.runOnIdle { scope.launch { sheet.partialExpand() } }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Medium)
+        val editor = rule.onNodeWithTag("sheet-editor").assertIsNotFocused()
+        rule.runOnIdle { assertFalse(keyboardVisible) }
+        editor.performTouchInput { click() }
+        rule.waitUntil(10_000) { keyboardVisible }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Large)
+        rule.runOnIdle { assertEquals(GlasmioSheetValue.Large, detentWhenInputStarted) }
+        assertEquals(bottomWithoutKeyboard, sheetNode.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+        editor.assertIsFocused()
+        editor.performTextInput(" text")
+        rule.waitUntil(10_000) { footer.fetchSemanticsNode().boundsInRoot.bottom < footerWithoutKeyboard - 1f }
+        rule.runOnIdle { avoidKeyboard = false }
+        assertEquals(footerWithoutKeyboard, footer.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+        assertEquals(bottomWithoutKeyboard, sheetNode.fetchSemanticsNode().boundsInRoot.bottom, 1f)
+
+        rule.runOnIdle { hideKeyboard() }
+        rule.waitUntil(10_000) { !keyboardVisible }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Medium)
+        editor.assertIsDisplayed().assertTextContains(" text", substring = true)
+        rule.runOnIdle { assertEquals(0, dismissCount) }
     }
 
     @Test fun sheetWindowOverlayAcceptsInputWithoutResizingFitContent() {
@@ -2019,6 +3162,91 @@ class ComponentBehaviorTest {
         // Tap inside the sheet to verify that the overlay is above it in hit-test order.
         overlay.performTouchInput { click(originalBounds.center - dialogBounds.topLeft) }
         rule.runOnIdle { assertEquals(1, taps) }
+    }
+
+    @Test fun standaloneSheetSharesTheContentBackdropWithItsWindowOverlay() {
+        lateinit var pageBackdrop: Backdrop
+        lateinit var contentBackdrop: Backdrop
+        lateinit var overlayBackdrop: Backdrop
+        rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        rule.setContent {
+            GlasmioTheme(appearance = GlassAppearance(liquidGlassEnabled = false)) {
+                val page = rememberCanvasBackdrop(Color.Blue)
+                SideEffect { pageBackdrop = page }
+                GlasmioBottomSheet(
+                    onDismissRequest = {},
+                    backdrop = page,
+                    fitContent = true,
+                    contentBackground = {
+                        Box(Modifier.fillMaxSize().background(Color.Green).testTag("standalone-sheet-background"))
+                    },
+                    windowOverlay = {
+                        val source = LocalGlassBackdrop.current
+                        SideEffect { overlayBackdrop = source }
+                    },
+                ) {
+                    val source = LocalGlassBackdrop.current
+                    SideEffect { contentBackdrop = source }
+                    Spacer(Modifier.height(96.dp))
+                }
+            }
+        }
+
+        val background = rule.onNodeWithTag("standalone-sheet-background").assertIsDisplayed()
+        rule.runOnIdle {
+            assertSame(contentBackdrop, overlayBackdrop)
+            assertNotSame(pageBackdrop, contentBackdrop)
+        }
+        val pixels = background.captureToImage().toPixelMap()
+        assertEquals(Color.Green, pixels[pixels.width / 2, pixels.height / 2])
+    }
+
+    @Test fun colorPickerModeChangesKeepSheetContentInPlace() {
+        content {
+            GlasmioColorPicker(
+                visible = true,
+                selectedColor = Color.Red,
+                onColorSelected = {},
+                onDismiss = {},
+                title = "Colors",
+            )
+        }
+        val title = rule.onNodeWithText("Colors").assertIsDisplayed()
+        val opacity = rule.onNodeWithText("OPACITY")
+        val titleBounds = title.fetchSemanticsNode().boundsInRoot
+        val opacityBounds = opacity.fetchSemanticsNode().boundsInRoot
+        for (label in listOf("Spectrum", "Grid", "Sliders", "Grid")) {
+            rule.onNode(hasText(label) and hasClickAction()).performClick().assertIsSelected()
+            assertEquals(titleBounds, title.fetchSemanticsNode().boundsInRoot)
+            assertEquals(opacityBounds, opacity.fetchSemanticsNode().boundsInRoot)
+        }
+    }
+
+    @Test fun colorPickerOpacityKeepsTrackBoundsAndDoesNotMoveOnThumbHold() {
+        val changes = mutableListOf<Color>()
+        content {
+            GlasmioColorPicker(
+                visible = true,
+                selectedColor = Color.Red.copy(alpha = 0.5f),
+                onColorSelected = { changes.add(it) },
+                onDismiss = {},
+                title = "Colors",
+            )
+        }
+        val slider = rule.onNodeWithContentDescription("Opacity").performScrollTo()
+        val initialBounds = slider.fetchSemanticsNode().boundsInRoot
+        slider.performTouchInput {
+            down(center - Offset(5.dp.toPx(), 0f))
+            advanceEventTime(600)
+            up()
+        }
+        rule.runOnIdle { assertTrue(changes.isEmpty()) }
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(0f)) }
+        rule.onNodeWithText("0%").assertExists()
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { assertTrue(it(1f)) }
+        rule.onNodeWithText("100%").assertExists()
+        assertEquals(initialBounds, slider.fetchSemanticsNode().boundsInRoot)
+        rule.runOnIdle { assertEquals(listOf(Color.Red.copy(alpha = 0f), Color.Red), changes) }
     }
 
     @Test fun sheetClosingRetainsItsWindowAndCanReverseBeforeRemoval() {
@@ -2209,6 +3437,7 @@ class ComponentBehaviorTest {
         var visible by mutableStateOf(false)
         var dark by mutableStateOf(false)
         var table by mutableStateOf(false)
+        var tableAlpha = 0f
         var density = 1f
         rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
         rule.runOnUiThread { rule.activity.enableEdgeToEdge() }
@@ -2231,14 +3460,24 @@ class ComponentBehaviorTest {
                             contentWindowInsets = { WindowInsets(top = 50.dp) },
                             contentNavigationBarInsets = { WindowInsets(bottom = 34.dp) },
                         ) {
+                            val groupedBackground = LocalGlassColors.current.groupedBackground
+                            SideEffect { tableAlpha = groupedBackground.alpha }
                             Column(Modifier.fillMaxSize().then(
-                                if (table) Modifier.background(LocalGlassColors.current.groupedBackground) else Modifier,
+                                if (table) Modifier.background(groupedBackground) else Modifier,
                             )) {
                                 Text("Native material reference", Modifier.fillMaxWidth().height(80.dp).padding(24.dp))
                                 if (table) {
-                                    GlasmioGroupedList(Modifier.padding(horizontal = 16.dp).testTag("material-reference-rows")) {
-                                        repeat(6) { index -> GlasmioListRow("Item ${index + 1}",
-                                            subtitle = "UIKit native sheet", showTopSeparator = index > 0) }
+                                    GlasmioSheetCardGroups(
+                                        Modifier.fillMaxWidth().testTag("material-reference-card-groups"),
+                                    ) {
+                                        GlasmioCard(
+                                            Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(40.dp)
+                                                .testTag("material-reference-card"),
+                                        ) { }
+                                        GlasmioGroupedList(Modifier.padding(horizontal = 16.dp).testTag("material-reference-rows")) {
+                                            repeat(6) { index -> GlasmioListRow("Item ${index + 1}",
+                                                subtitle = "UIKit native sheet", showTopSeparator = index > 0) }
+                                        }
                                     }
                                 }
                             }
@@ -2257,24 +3496,47 @@ class ComponentBehaviorTest {
             val row = rule.onNodeWithTag("material-reference-rows").fetchSemanticsNode().boundsInRoot
             return Offset(row.right - 12f * density, row.top + 40f * density)
         }
+        fun cardSample(): Offset =
+            rule.onNodeWithTag("material-reference-card").fetchSemanticsNode().boundsInRoot.center
         fun sample(pixels: androidx.compose.ui.graphics.PixelMap, point: Offset): Color =
             pixels[point.x.toInt().coerceIn(0, pixels.width - 1), point.y.toInt().coerceIn(0, pixels.height - 1)]
-        fun assertBias(bare: androidx.compose.ui.graphics.PixelMap, bias: Int) {
-            val point = rowSample()
-            val original = sample(bare, point)
-            val transformed = sample(rule.onNode(isDialog()).captureToImage().toPixelMap(), point)
-            listOf(transformed.red - original.red, transformed.green - original.green, transformed.blue - original.blue).forEach {
-                // Golden CAColorMatrix bias observed on the physical iPhone, in 8-bit sRGB.
-                assertEquals(bias.toFloat(), it * 255f, 3f)
+        fun assertLightFill(bare: androidx.compose.ui.graphics.PixelMap) {
+            rule.runOnIdle { assertEquals(0.55f, tableAlpha, 0.001f) }
+            val drawn = rule.onNode(isDialog()).captureToImage().toPixelMap()
+            val tableFill = Color(0xFFE2E2E7).copy(alpha = 0.55f)
+            val cellFill = Color.White.copy(alpha = 0.55f)
+            for (point in listOf(rowSample(), cardSample())) {
+                val actual = sample(drawn, point)
+                val expected = cellFill.compositeOver(tableFill.compositeOver(sample(bare, point)))
+                assertEquals(expected.red * 255f, actual.red * 255f, 3f)
+                assertEquals(expected.green * 255f, actual.green * 255f, 3f)
+                assertEquals(expected.blue * 255f, actual.blue * 255f, 3f)
+            }
+        }
+        fun assertDarkGlassTable(bare: androidx.compose.ui.graphics.PixelMap) {
+            rule.runOnIdle { assertEquals(0f, tableAlpha, 0.001f) }
+            val drawn = rule.onNode(isDialog()).captureToImage().toPixelMap()
+            for (point in listOf(rowSample(), cardSample())) {
+                val original = sample(bare, point)
+                val transformed = sample(drawn, point)
+                listOf(original.red to transformed.red, original.green to transformed.green, original.blue to transformed.blue).forEach { (base, result) ->
+                    assertEquals((base + 0.06f).coerceAtMost(1f) * 255f, result * 255f, 3f)
+                }
             }
         }
         fun assertOpaqueTable(cell: Color, canvas: Color) {
             val pixels = rule.onNode(isDialog()).captureToImage().toPixelMap()
             val point = rowSample()
             val actualCell = sample(pixels, point)
-            val row = rule.onNodeWithTag("material-reference-rows").fetchSemanticsNode().boundsInRoot
-            val actualCanvas = sample(pixels, Offset(point.x, row.bottom + 20f * density))
-            listOf(actualCell to cell, actualCanvas to canvas).forEach { (actual, expected) ->
+            val card = rule.onNodeWithTag("material-reference-card").fetchSemanticsNode().boundsInRoot
+            val rows = rule.onNodeWithTag("material-reference-rows").fetchSemanticsNode().boundsInRoot
+            val groups = rule.onNodeWithTag("material-reference-card-groups").fetchSemanticsNode().boundsInRoot
+            assertEquals(groups.top, card.top, 0.5f)
+            assertEquals(20f * density, rows.top - card.bottom, 0.5f)
+            assertEquals(groups.bottom, rows.bottom, 0.5f)
+            val actualCanvas = sample(pixels, Offset(card.center.x, card.top - 32f * density))
+            val actualCard = sample(pixels, cardSample())
+            listOf(actualCell to cell, actualCard to cell, actualCanvas to canvas).forEach { (actual, expected) ->
                 assertEquals(expected.red * 255f, actual.red * 255f, 1f)
                 assertEquals(expected.green * 255f, actual.green * 255f, 1f)
                 assertEquals(expected.blue * 255f, actual.blue * 255f, 1f)
@@ -2290,29 +3552,39 @@ class ComponentBehaviorTest {
         awaitSheetDetent(sheet, GlasmioSheetValue.Large)
         rule.waitForIdle()
         rule.onNodeWithText("Native material reference").assertIsDisplayed()
+        val lightExpanded = rule.onNode(isDialog()).captureToImage().toPixelMap()
+        assertEquals(Color(0xFFF5F5F4), lightExpanded[lightExpanded.width / 2, lightExpanded.height / 2])
         save("sheet-reference-large.png")
         rule.runOnIdle { scope.launch { sheet.partialExpand() } }
         awaitSheetDetent(sheet, GlasmioSheetValue.Medium)
         rule.runOnIdle { table = true }
         rule.waitForIdle()
         save("sheet-reference-table-medium.png")
-        assertBias(lightBare, -15)
+        assertLightFill(lightBare)
         rule.mainClock.autoAdvance = false
         try {
             rule.runOnIdle { scope.launch { sheet.expand() } }
             rule.mainClock.advanceTimeUntil(1_000) { sheet.expansionProgress > 0.5f }
-            rule.mainClock.advanceTimeByFrame()
-            val carrier = sample(rule.onNode(isDialog()).captureToImage().toPixelMap(), rowSample())
-            // UIKit replaces the vibrant carrier at the role edge, before detent settling.
-            assertEquals(255f, carrier.red * 255f, 1f)
-            assertEquals(255f, carrier.green * 255f, 1f)
-            assertEquals(255f, carrier.blue * 255f, 1f)
+            rule.mainClock.advanceTimeBy(64)
+            rule.runOnIdle {
+                assertTrue("Expected the grouped background to fade in, alpha was $tableAlpha",
+                    tableAlpha > 0.55f && tableAlpha < 1f)
+            }
+            val pixels = rule.onNode(isDialog()).captureToImage().toPixelMap()
+            for (point in listOf(rowSample(), cardSample())) {
+                val carrier = sample(pixels, point)
+                assertTrue("The cell background must still be blending, color was $carrier",
+                    minOf(carrier.red, carrier.green, carrier.blue) < 1f)
+            }
         } finally {
             rule.mainClock.autoAdvance = true
         }
         awaitSheetDetent(sheet, GlasmioSheetValue.Large)
         save("sheet-reference-table-large.png")
-        assertOpaqueTable(Color.White, Color(0xFFF2F2F7))
+        assertOpaqueTable(Color.White, Color(0xFFF5F5F4))
+        rule.runOnIdle { scope.launch { sheet.partialExpand() } }
+        awaitSheetDetent(sheet, GlasmioSheetValue.Medium)
+        assertLightFill(lightBare)
         rule.runOnIdle { visible = false }
         awaitSheetDetent(sheet, GlasmioSheetValue.Hidden)
         rule.runOnIdle { assertFalse(sheet.isVisible) }
@@ -2323,11 +3595,11 @@ class ComponentBehaviorTest {
         rule.runOnIdle { table = true }
         rule.waitForIdle()
         save("sheet-reference-dark-table-medium.png")
-        assertBias(darkBare, 15)
+        assertDarkGlassTable(darkBare)
         rule.runOnIdle { scope.launch { sheet.expand() } }
         awaitSheetDetent(sheet, GlasmioSheetValue.Large)
         save("sheet-reference-dark-table-large.png")
-        assertOpaqueTable(Color(0xFF2C2C2E), Color(0xFF1C1C1E))
+        assertOpaqueTable(Color(0xFF272729), Color(0xFF1C1C1E))
     }
 
     @Test fun systemBackDismissesAlertAndSheet() {
@@ -2408,6 +3680,44 @@ class SampleNavigationBehaviorTest {
         rule.onNode(tab and hasContentDescription("Home")).assertIsSelected()
     }
 
+    @Test fun materialsEllipsisSeparatesItsCheckableRowAndAlignsTheActionIcons() {
+        awaitSampleHome()
+        rule.onNode(tab and hasContentDescription("Materials")).performClick()
+        awaitDisplayed(hasText("Regular Small"))
+        val anchor = hasContentDescription("Example menu") and hasClickAction()
+        rule.onNode(hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+            .performScrollToNode(anchor)
+        awaitDisplayed(anchor).performTouchInput { click() }
+
+        val inPopup = hasAnyAncestor(isPopup())
+        val popupRow = inPopup and hasClickAction()
+        val merge = awaitDisplayed(popupRow and hasText("Merge Actions")).assertIsSelected()
+        rule.onNode(popupRow and hasText("Separate Actions")).assertDoesNotExist()
+        val like = awaitDisplayed(popupRow and hasText("Like"))
+        like.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Selected))
+        awaitDisplayed(popupRow and hasText("Reset"))
+        fun titleLeft(title: String) = rule.onNode(inPopup and hasText(title), useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.left
+
+        val titleInset = with(rule.density) {
+            val leadingInset = 16.dp.roundToPx()
+            val checkAndGap = 20.dp.roundToPx() + 2.dp.roundToPx()
+            val iconAndGap = 20.dp.roundToPx() + 12.dp.roundToPx()
+            (leadingInset + checkAndGap + iconAndGap).toFloat()
+        }
+        assertEquals(titleInset, titleLeft("Merge Actions") - merge.fetchSemanticsNode().boundsInRoot.left, 1f)
+        assertEquals(titleLeft("Like"), titleLeft("Merge Actions"), 1f)
+        assertEquals(titleLeft("Like"), titleLeft("Reset"), 1f)
+        val rowGap = like.fetchSemanticsNode().boundsInRoot.top - merge.fetchSemanticsNode().boundsInRoot.bottom
+        assertEquals(with(rule.density) { 20.dp.roundToPx().toFloat() }, rowGap, 1f)
+
+        merge.performClick()
+        rule.waitUntil(10_000) { rule.onAllNodes(isPopup()).fetchSemanticsNodes().isEmpty() }
+        awaitDisplayed(anchor).performTouchInput { click() }
+        awaitDisplayed(popupRow and hasText("Merge Actions")).assertIsNotSelected()
+        assertEquals(titleLeft("Like"), titleLeft("Merge Actions"), 1f)
+    }
+
     @Test fun sampleLaunchesAndNavigatesWithItsRealAssets() {
         awaitSampleHome()
         rule.onNode(tab and hasContentDescription("Materials")).performClick()
@@ -2482,6 +3792,8 @@ class SampleNavigationBehaviorTest {
         rule.onNodeWithContentDescription("Search").performClick()
         val editor = SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
         val input = awaitDisplayed(editor)
+        rule.onNodeWithTag("GlasmioSearchFieldSurface", useUnmergedTree = true).assertHeightIsEqualTo(44.dp)
+        rule.onNodeWithTag("GlasmioSearchCancelSurface", useUnmergedTree = true).assertHeightIsEqualTo(44.dp)
         rule.onNode(hasContentDescription("Back") and hasClickAction()).assertDoesNotExist()
         val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
         val inputBounds = input.fetchSemanticsNode().boundsInRoot
@@ -2499,11 +3811,45 @@ class SampleNavigationBehaviorTest {
         rule.onNodeWithContentDescription("Cancel").performClick()
     }
 
-    @Test fun catalogSearchRemainsADetailWithAToolbarBackButton() {
+    @Test fun toolbarBackMenuListsAncestorsAndReturnsToTheSelectedPage() {
         awaitSampleHome()
         openCatalogEntry("Search")
-        awaitDisplayed(SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText))
-        awaitDisplayed(hasContentDescription("Back") and hasClickAction())
+        val editor = SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText)
+        val back = hasContentDescription("Back") and hasClickAction()
+        awaitDisplayed(editor)
+        awaitDisplayed(back)
+        awaitDisplayed(hasText("Materials") and hasText("Light, depth, and refraction") and hasClickAction())
+            .performClick()
+        awaitDisplayed(hasText("Adaptive Glass") and hasClickAction()).performClick()
+        awaitDisplayed(hasTestTag("adaptive-glass-block"))
+
+        awaitDisplayed(back).assert(SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
+            .performTouchInput { longClick() }
+        val popupRow = hasAnyAncestor(isPopup()) and hasClickAction()
+        val materials = awaitDisplayed(popupRow and hasText("Materials"))
+        val search = awaitDisplayed(popupRow and hasText("Search"))
+        val home = awaitDisplayed(popupRow and hasText("Glasmio"))
+        val rowTops = listOf(materials, search, home).map { it.fetchSemanticsNode().boundsInRoot.top }
+        assertTrue("Parents appear from nearest to farthest", rowTops.zipWithNext().all { (a, b) -> a < b })
+        rule.onNode(popupRow and hasText("Adaptive Glass")).assertDoesNotExist()
+
+        rule.mainClock.autoAdvance = false
+        try {
+            search.performClick()
+            rule.mainClock.advanceTimeBy(48)
+            // The destination becomes active while the menu is still retracting.
+            rule.onNode(editor).assertExists()
+            rule.onNode(isPopup()).assertExists()
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        awaitDisplayed(editor)
+        rule.onNode(isPopup()).assertDoesNotExist()
+        awaitDisplayed(back).performTouchInput { longClick() }
+        awaitDisplayed(popupRow and hasText("Glasmio")).performClick()
+        awaitDisplayed(hasTestTag("component-catalog"))
+        rule.onNode(isPopup()).assertDoesNotExist()
+        rule.onNode(back).assertDoesNotExist()
     }
 
     @Test fun siblingComponentsUseTabMotionButTheirBackUsesPageMotion() {
@@ -2649,6 +3995,32 @@ class SampleNavigationBehaviorTest {
         rule.onNodeWithContentDescription("Menu").assertIsDisplayed()
     }
 
+    @Test fun popoverDarkModeOnlyRespondsToTheSwitch() {
+        awaitSampleHome()
+        openCatalogEntry("Menus")
+        awaitDisplayed(hasText("Popover") and hasClickAction()).performTouchInput { click() }
+        val label = awaitDisplayed(hasText("Dark Mode"))
+        val row = rule.onNodeWithTag("popover-dark-mode").assertHeightIsEqualTo(44.dp)
+        val rowLeft = row.fetchSemanticsNode().boundsInRoot.left
+        val labelLeft = label.fetchSemanticsNode().boundsInRoot.left
+        val menuInset = with(rule.density) { 16.dp.roundToPx().toFloat() }
+        assertEquals(menuInset, labelLeft - rowLeft, 1f)
+        val darkMode = awaitDisplayed(hasContentDescription("Dark Mode") and
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch))
+        fun switchState() = darkMode.fetchSemanticsNode().config[SemanticsProperties.ToggleableState]
+        val initial = switchState()
+        label.assertHasNoClickAction().performTouchInput { click() }
+        assertEquals(initial, switchState())
+
+        try {
+            darkMode.performTouchInput { click() }
+            assertNotEquals(initial, switchState())
+            label.assertIsDisplayed()
+        } finally {
+            if (switchState() != initial) darkMode.performClick()
+        }
+    }
+
 
     @Test fun fpsLowUsesActiveFrameCostsAndRetainsRealStalls() {
         val period = 16_666_667L
@@ -2703,42 +4075,47 @@ class SampleNavigationBehaviorTest {
             option("settings-fps-counter").assertIsOff()
             rule.onNodeWithText("Disabled Preference").assertDoesNotExist()
             rule.onNodeWithText("Name").assertDoesNotExist()
-            rule.onNodeWithText("Dark Appearance").performClick()
-            rule.onNodeWithText("Right to Left").performScrollTo().performClick()
-            rule.onNodeWithText("Separate Navigation Item").performScrollTo().performClick()
+            rule.onNodeWithContentDescription("Dark Appearance").performClick()
+            rule.onNodeWithContentDescription("Right to Left").performScrollTo().performClick()
+            rule.onNodeWithContentDescription("Separate Navigation Item").performScrollTo().performClick()
+            val alwaysExpand = rule.onNodeWithContentDescription("Always Expand Navigation Bar")
+            assertFalse(DemoPreferences.load(context, systemDark).alwaysExpandNavigationBar)
+            alwaysExpand.performScrollTo().performClick()
             val beforeHdr = rule.activity
-            rule.onNodeWithTag("settings-hdr-effects").performScrollTo().performClick()
+            option("settings-hdr-effects").performScrollTo().performClick()
             awaitSettings(beforeHdr)
             option("settings-hdr-effects").assertIsOn()
 
             val beforeReduce = rule.activity
-            rule.onNodeWithText("Reduce Transparency").performScrollTo().performClick()
+            rule.onNodeWithContentDescription("Reduce Transparency").performScrollTo().performClick()
             awaitSettings(beforeReduce)
             option("settings-hdr-effects").assertIsOn().assertIsNotEnabled()
             rule.activityRule.scenario.onActivity {
                 assertEquals(android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT, it.window.colorMode)
             }
             assertEquals(DemoPreferences(dark = true, reduceTransparency = true, hdrEffects = true,
-                rtl = true, separateNavigationItem = false), DemoPreferences.load(context, systemDark = false))
+                rtl = true, separateNavigationItem = false, alwaysExpandNavigationBar = true),
+                DemoPreferences.load(context, systemDark = false))
             val beforeRestore = rule.activity
-            rule.onNodeWithText("Reduce Transparency").performScrollTo().performClick()
+            rule.onNodeWithContentDescription("Reduce Transparency").performScrollTo().performClick()
             awaitSettings(beforeRestore)
             option("settings-hdr-effects").assertIsEnabled().assertIsOn()
-            rule.onNodeWithTag("settings-fps-counter").performScrollTo().performClick()
+            option("settings-fps-counter").performScrollTo().performClick()
             option("settings-fps-counter").assertIsOn()
             rule.onNodeWithTag("demo-fps-counter").assertIsDisplayed()
             assertEquals(DemoPreferences(dark = true, hdrEffects = true, fpsCounter = true,
-                rtl = true, separateNavigationItem = false), DemoPreferences.load(context, systemDark = false))
+                rtl = true, separateNavigationItem = false, alwaysExpandNavigationBar = true),
+                DemoPreferences.load(context, systemDark = false))
 
             rule.activityRule.scenario.recreate()
             awaitSettings()
             option("settings-hdr-effects").assertIsOn()
             option("settings-fps-counter").assertIsOn()
             rule.onNodeWithTag("demo-fps-counter").assertIsDisplayed()
-            rule.onNodeWithTag("settings-fps-counter").performScrollTo().performClick()
+            option("settings-fps-counter").performScrollTo().performClick()
             rule.onNodeWithTag("demo-fps-counter").assertDoesNotExist()
             val beforeSdr = rule.activity
-            rule.onNodeWithTag("settings-hdr-effects").performScrollTo().performClick()
+            option("settings-hdr-effects").performScrollTo().performClick()
             awaitSettings(beforeSdr)
             option("settings-hdr-effects").assertIsOff()
             rule.activityRule.scenario.onActivity {
@@ -2749,10 +4126,14 @@ class SampleNavigationBehaviorTest {
                 rule.waitUntil(10_000) { rule.onAllNodes(tab).fetchSemanticsNodes().size == 5 }
             }
             rule.onNode(tab and hasContentDescription("Home")).performClick().assertIsSelected()
+            val scrollable = hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
+            rule.onNode(scrollable).performTouchInput {
+                swipeUp(startY = height * 0.75f, endY = height * 0.3f, durationMillis = 400)
+            }
+            rule.onAllNodes(tab).assertCountEquals(5)
             rule.onNodeWithText("Preferences").assertDoesNotExist()
             openCatalogEntry("Controls")
             awaitDisplayed(hasText("Enabled"))
-            val scrollable = hasScrollAction() and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)
             rule.onNode(scrollable).performScrollToNode(hasText("Preference Rows"))
             rule.onNodeWithText("Preference Rows").assertIsDisplayed()
             rule.onNode(scrollable).performScrollToNode(hasText("Switch Preference"))
@@ -2762,7 +4143,7 @@ class SampleNavigationBehaviorTest {
             rule.onNode(scrollable).performScrollToNode(hasText("Appearance Choice"))
             rule.onNodeWithText("Appearance Choice").assertIsDisplayed()
             rule.onNode(scrollable).performScrollToNode(hasText("Disabled Preference"))
-            rule.onNodeWithText("Disabled Preference").assertIsDisplayed().assertIsNotEnabled()
+            rule.onNodeWithContentDescription("Disabled Preference").assertIsDisplayed().assertIsNotEnabled()
             rule.onNodeWithText("HDR Effects").assertDoesNotExist()
             rule.onNodeWithText("FPS Counter").assertDoesNotExist()
         } finally {

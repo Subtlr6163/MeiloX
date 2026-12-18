@@ -42,6 +42,7 @@ import androidx.compose.ui.input.pointer.positionChangeIgnoreConsumed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.RectangleShape
 import io.github.neoruaa.glasmio.glass.navigationGlassDropShadow
+import io.github.neoruaa.glasmio.glass.SkiaConvexShape
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -703,16 +704,7 @@ fun <T : Any> GlasmioNavDisplay(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .zIndex(if (tabKey == targetEntryKey) 1f else 0f)
-                                    .layout { measurable, constraints ->
-                                        if (!active) {
-                                            layout(0, 0) {}
-                                        } else {
-                                            val placeable = measurable.measure(constraints)
-                                            layout(placeable.width, placeable.height) {
-                                                placeable.place(0, 0)
-                                            }
-                                        }
-                                    }
+                                    .then(if (active) CancelTabGesturesOnDetach else UnplacedTab)
                                     .graphicsLayer {
                                         if (!active) {
                                             alpha = 0f
@@ -821,7 +813,7 @@ fun <T : Any> GlasmioNavDisplay(
 
                 val hasMovingPageEdge = isTopScene && motion.operation != GlasmioNavigationOperation.Tab
                 val roundedModifier = if (transitionEffects.enableCornerClip && hasMovingPageEdge) {
-                    Modifier.clip(windowShape)
+                    Modifier.clip(SkiaConvexShape(windowShape))
                 } else {
                     Modifier
                 }
@@ -910,6 +902,9 @@ fun <T : Any> GlasmioNavDisplay(
 
 
 }
+
+private val CancelTabGesturesOnDetach = Modifier.pointerInput(Unit) {}
+private val UnplacedTab = Modifier.layout { _, _ -> layout(0, 0) {} }
 
 @Stable
 private class RetainedTabHolder<T : Any>(val scene: Scene<T>)

@@ -18,6 +18,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,6 +67,7 @@ internal class ScriptMusicProvider(
     override val canSupplyFallback: Boolean = manifest.compatibility != "musicfree"
     override val originalTrackPlaybackOnly: Boolean = manifest.compatibility == "lx"
     override val supportsBatchTrackRequests: Boolean get() = "catalog.tracks" in manifest.capabilities
+    override val supportsQualitySelection: Boolean get() = "playback.qualities" in manifest.capabilities
     override val featureRoutes = manifest.featureRoutes
     override val features = manifest.features
     override val linkHosts = manifest.linkHosts
@@ -120,15 +122,16 @@ internal class ScriptMusicProvider(
     private val cloudLyrics by lazy { NeteaseCloudLyricClient(network) }
 
     internal suspend fun cloudLyric(songId: String, userId: String, revision: String?): Lyric? {
-        if (localSession?.value?.authenticated != true) return null
-        fun currentToken(): String? {
-            ensureCurrent()
-            if (status != SourceStatus.READY || sessionRevision.value != revision) return null
-            return BundledSourceProvisioner.verifiedAccountToken(storage(), userId)
-        }
-        val token = currentToken() ?: return null
-        return cloudLyrics.fetch(songId, userId, token) {
-            if (currentToken() != token) throw CancellationException("Cloud lyric account changed")
+        ensureCurrent()
+        // 取词接口只认 userId：只保留账号一致性，不再要求 status==READY / authenticated
+        if (sessionRevision.value != revision) return null
+        fun positiveUid(v: String?) = v?.trim()?.toLongOrNull()?.let { it > 0L } == true
+        // userId 兜底：调用方 uid 为空时，用插件存储里登录写入的 userId
+        val uid = userId.takeIf(::positiveUid)
+            ?: storage()["userId"]?.takeIf(::positiveUid)
+            ?: return null
+        return cloudLyrics.fetch(songId, uid) {
+            if (sessionRevision.value != revision) throw CancellationException("Cloud lyric account changed")
         }
     }
 
@@ -304,7 +307,7 @@ internal class ScriptMusicProvider(
 
     override suspend fun availableQualities(ref: TrackRef): List<String> = validated {
         requireRef(ref)
-        if ("playback.qualities" !in manifest.capabilities) return@validated emptyList()
+        if (!supportsQualitySelection) return@validated emptyList()
         val collected = linkedSetOf<String>()
         val cursors = mutableSetOf<String>()
         var cursor: String? = null
@@ -396,6 +399,12 @@ internal class ScriptMusicProvider(
         requireRef(ref)
         catalogRead { read ->
             (catalog.albumSnapshot(read.owner, ref.albumId) { ensureCatalog(read) } ?: loadAlbum(ref, read)).album
+        }
+    }
+    override suspend fun albumTrackIds(ref: AlbumRef): List<TrackRef>? = validated {
+        requireRef(ref)
+        catalogRead { read ->
+            catalog.albumSnapshot(read.owner, ref.albumId) { ensureCatalog(read) }?.ids
         }
     }
     override suspend fun albumTracks(ref: AlbumRef, page: PageRequest): SourcePage<Track> = validated {
@@ -498,7 +507,21 @@ internal class ScriptMusicProvider(
     }
     override suspend fun likedPlaylist(): SourcePlaylist? = validated {
         if (LibraryCollection.LIKED_TRACKS !in collections) return@validated null
-        catalogRead { read -> likedSnapshot(read, metadataLimit = 1)?.playlist }
+        catalogRead { read ->
+            val snapshot = likedSnapshot(read, metadataLimit = 1) ?: return@catalogRead null
+            val playlist = snapshot.playlist
+            val ids = snapshot.ids
+            if (id != ProviderIds.NETEASE || ids.isNullOrEmpty()) return@catalogRead playlist
+            val latestArtwork = try {
+                // Keep the source order and resolve only the first track.
+                indexedPage(ids, PageRequest(limit = 1), read)?.items?.firstOrNull()?.artworkUrl
+                    ?.takeIf(String::isNotBlank)
+            } catch (error: SourceException) {
+                if (error.code in setOf(SourceErrorCode.AUTH_REQUIRED, SourceErrorCode.AUTH_EXPIRED)) throw error
+                null
+            }
+            latestArtwork?.let { playlist.copy(artworkUrl = it) } ?: playlist
+        }
     }
     override suspend fun liked(ref: TrackRef): Boolean = validated {
         requireRef(ref)
@@ -628,8 +651,13 @@ internal class ScriptMusicProvider(
         invoke(operation, params.deepCopy().apply { addProperty("metadataLimit", 1) })
     }
 
-    private suspend fun storeSnapshot(value: JsonObject, read: CatalogRead, metadataLimit: Int): SourceCatalogCache.Snapshot {
-        val playlist = parsePlaylist(value)
+    private suspend fun storeSnapshot(
+        value: JsonObject,
+        read: CatalogRead,
+        metadataLimit: Int,
+        stripArtworkOverlays: Boolean = false,
+    ): SourceCatalogCache.Snapshot {
+        val playlist = parser.playlist(value, stripArtworkOverlays)
         val ids = catalogIds(value)
         storeCatalogRows(value, ids, read)
         val snapshot = SourceCatalogCache.Snapshot(playlist, ids, metadataLimit)
@@ -685,7 +713,7 @@ internal class ScriptMusicProvider(
             catalog.putPage(read.owner, key, legacy) { ensureCatalog(read) }
             return null
         }
-        return storeSnapshot(result, read, metadataLimit).also { snapshot ->
+        return storeSnapshot(result, read, metadataLimit, stripArtworkOverlays = id == ProviderIds.NETEASE).also { snapshot ->
             catalog.putLikedPlaylist(read.owner, snapshot.playlist.ref.playlistId) { ensureCatalog(read) }
         }
     }
@@ -978,13 +1006,16 @@ internal class ScriptMusicProvider(
             ensureCurrent()
             network.reportMissingDomain(error)
             if (error.code == SourceErrorCode.AUTH_REQUIRED || error.code == SourceErrorCode.AUTH_EXPIRED) {
-                catalog.ensureOwner(owner.owner) {
+                val read = currentCoroutineContext()[CatalogRead]?.takeIf { it.provider === this }
+                val generation = catalog.clearAccountAfterFailure(
+                    owner.owner, expired = error.code == SourceErrorCode.AUTH_EXPIRED,
+                    locallyAuthenticated = localSession?.value?.authenticated,
+                ) {
                     ensureCurrent()
                     if (catalogOwner !== owner.owner) throw CancellationException("Source account changed")
+                    read?.let(::ensureCatalog)
                 }
-                val read = currentCoroutineContext()[CatalogRead]?.takeIf { it.provider === this }
-                invalidateCatalog(read)
-                catalog.putAccount(owner.owner, null, ::ensureCurrent)
+                if (generation != null && read?.owner === owner.owner) read.generation = generation
             }
             throw error
         } catch (_: Exception) {
@@ -1143,6 +1174,14 @@ internal class ScriptMusicProvider(
                 if (segment == 8 || control.getAsJsonObject("parameters")?.size()?.let { it > 0 } == true) invalid()
                 val state = value.get("continuation") ?: invalid()
                 if (state.toString().toByteArray(Charsets.UTF_8).size > 65_536) invalid()
+                if (mutation != null && value.has("retryAfterMs")) {
+                    val waitMs = value.get("retryAfterMs").takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                        ?.asString?.toLongOrNull()?.takeIf { it in 0L..1_000L } ?: invalid()
+                    delay(waitMs)
+                    authorization?.check?.invoke()
+                    ensureCurrent()
+                    catalog.ensureOwner(callOwner)
+                }
                 val token = ByteArray(64).also(java.security.SecureRandom()::nextBytes)
                 parameters = params.deepCopy().apply { add("\$continuation", JsonObject().apply {
                     add("state", state.deepCopy())

@@ -79,7 +79,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -125,7 +124,9 @@ import com.ljyh.mei.ui.navigation.MeiloXLoadingPage
 import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
 import com.ljyh.mei.ui.navigation.registerMeiloXNavigationViewport
 import com.ljyh.mei.ui.screen.main.library.component.LibraryDownloadsPage
+import com.ljyh.mei.ui.screen.main.library.appleMusicLibraryBackground
 import com.ljyh.mei.ui.screen.main.library.component.LibraryGridItem
+import com.ljyh.mei.ui.screen.main.library.component.LibraryPlaylistRow
 import com.ljyh.mei.ui.component.item.LandscapeMediaRow
 import com.ljyh.mei.utils.dataStore
 import com.ljyh.mei.utils.toEnum
@@ -168,7 +169,6 @@ import com.ljyh.mei.ui.component.home.rememberHomeRowFlingBehavior
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.platform.testTag
 import com.ljyh.mei.ui.component.playlist.rememberFavoriteTrackIds
-import com.ljyh.mei.ui.component.playlist.songListDividerColor
 import com.ljyh.mei.ui.component.playlist.FavoriteTrackStar
 import com.ljyh.mei.source.api.TrackRefCodec
 import com.ljyh.mei.ui.component.item.AlternateVersionBadge
@@ -285,7 +285,7 @@ fun SourceFeedScreen(
         val discoverColumns = if (device.isTablet) ((maxWidth - 20.dp) / 176.dp).toInt().coerceAtLeast(1) else 2
         val refreshing = state.providerId == selectedId && state.refreshing
         val showHomeShimmer = kind == FeedKind.HOME && (state.providerId != selectedId || state.loading && state.sections.isEmpty())
-        val showsLargeTitle = !device.isLandscape
+        val showsLargeTitle = !device.usesWideLayout
         val collapseState = rememberMeiloXTitleCollapseState(listState, showsLargeTitle)
         val scrollEdgeState = rememberGlasmioHeaderScrollEdgeState(listState)
         val collapseProvider = remember(collapseState) { { collapseState.value } }
@@ -402,7 +402,7 @@ internal fun SourceFeedSectionContent(
     availableWidth: Dp = Dp.Unspecified,
 ) {
     val device = rememberDeviceInfo()
-    val landscape = device.isLandscape
+    val landscape = device.usesWideLayout
     val spacing = homeCardSpacing(landscape)
     val tracks = remember(section.items) { section.items.filterIsInstance<SourceItem.TrackItem>().map { it.track } }
     Column(Modifier.fillMaxWidth()) {
@@ -492,8 +492,7 @@ internal fun SourceFeedSectionContent(
                 Box {
                     if (TrackRefCodec.mediaId(track.ref) in favoriteIds) FavoriteTrackStar(
                         Modifier.align(Alignment.CenterStart).offset(x = (-14).dp).testTag("HomeSongFavorite:${track.ref.trackId}"),
-                        tint = LocalGlassColors.current.secondaryContent,
-                        luminosityBlend = false)
+                    )
                     HomeSongListRow(
                         coverUrl = track.artworkUrl,
                         title = track.title,
@@ -652,10 +651,11 @@ private fun sourcePlaylistPlayCount(count: Long): String = when {
     else -> count.toString()
 }
 
-internal fun sourceLibraryPages(collections: Set<LibraryCollection>, downloads: Boolean): List<LibraryPage> = buildList {
+internal fun sourceLibraryPages(collections: Set<LibraryCollection>, downloads: Boolean, style: LibraryStyle): List<LibraryPage> = buildList {
     if (LibraryCollection.LIKED_TRACKS in collections) add(LibraryPage.Songs)
     if (LibraryCollection.CREATED_PLAYLISTS in collections || LibraryCollection.SAVED_PLAYLISTS in collections) add(LibraryPage.Playlists)
     if (LibraryCollection.SAVED_ALBUMS in collections) add(LibraryPage.Albums)
+    if (style == LibraryStyle.Default && LibraryCollection.FOLLOWED_ARTISTS in collections) add(LibraryPage.Artists)
     if (downloads) add(LibraryPage.Downloads)
 }
 
@@ -668,6 +668,9 @@ internal fun sourceLibrarySearchQueue(id: String, title: String, tracks: List<Tr
     }, startIndex = index)
 }
 
+internal fun Track.matchesLibraryQuery(query: String): Boolean = title.contains(query, true) ||
+    artists.any { it.name.contains(query, true) } || album.title.contains(query, true)
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun SourceLibraryScreen(
@@ -676,18 +679,33 @@ fun SourceLibraryScreen(
     category: LibraryPage? = null,
     viewModel: SourceContentViewModel = hiltViewModel(key = "source-library:${category?.name ?: initialCollection?.name ?: "main"}"),
     createdViewModel: SourceContentViewModel? = null,
+    openCreatedPlaylists: Boolean = false,
+    initialProviderId: String? = null,
 ) {
     val context = LocalContext.current
     val localPreferences = com.ljyh.mei.ui.local.LocalAppPreferences.current
     val preferences = localPreferences ?: context.dataStore.data.collectAsState(initial = null).value
-    if (preferences == null) { MeiloXLoadingPage(stringResource(category?.titleRes ?: R.string.app_tab_library)); return }
+    val title = stringResource(when (category) {
+        null -> R.string.app_tab_library
+        LibraryPage.Artists -> R.string.library_followed_artists
+        else -> category.titleRes
+    })
+    if (preferences == null) {
+        MeiloXLoadingPage(title)
+        return
+    }
     val style = preferences?.get(LibraryStyleKey).toEnum(LibraryStyle.Default)
     val state by viewModel.state.collectAsState()
-    val selectedId by viewModel.selectedProviderId.collectAsState()
+    val preferredProviderId by viewModel.selectedProviderId.collectAsState()
+    var routeProviderId by rememberSaveable(initialProviderId) { mutableStateOf(initialProviderId) }
+    val selectedId = routeProviderId ?: preferredProviderId
+    val selectProvider: (String) -> Unit = { id ->
+        if (initialProviderId == null) viewModel.selectProvider(id) else routeProviderId = id
+    }
     val providers by viewModel.providers.collectAsState()
     val provider = providers.firstOrNull { it.id == selectedId }
     val available = (provider as? LibraryCapability)?.collections.orEmpty()
-    val corePages = sourceLibraryPages(available, preferences?.get(DownloadsEnabledKey) != false)
+    val corePages = sourceLibraryPages(available, preferences?.get(DownloadsEnabledKey) != false, style)
     val featureRoutes = (provider as? FeatureContribution)?.featureRoutes.orEmpty()
     val hasPodcasts = Screen.Podcasts.route in featureRoutes && preferences?.get(PodcastsEnabledKey) != false
     val hasCloud = Screen.CloudMusic.route in featureRoutes && preferences?.get(CloudMusicEnabledKey) != false
@@ -707,23 +725,25 @@ fun SourceLibraryScreen(
     val initialPage = category ?: when (initialCollection) {
         LibraryCollection.CREATED_PLAYLISTS, LibraryCollection.SAVED_PLAYLISTS -> LibraryPage.Playlists
         LibraryCollection.SAVED_ALBUMS -> LibraryPage.Albums
+        LibraryCollection.FOLLOWED_ARTISTS -> LibraryPage.Artists
         else -> defaultPage?.takeIf { it in pages } ?: pages.firstOrNull() ?: LibraryPage.Songs
     }
     var selectedPage by rememberSaveable(selectedId, category, initialCollection) { mutableStateOf(initialPage) }
     val page = category ?: selectedPage.takeIf { it in pages } ?: pages.firstOrNull() ?: LibraryPage.Songs
-    var showArtists by rememberSaveable(selectedId) { mutableStateOf(initialCollection == LibraryCollection.FOLLOWED_ARTISTS) }
-    var playlistFilter by rememberSaveable(selectedId) { mutableStateOf("all") }
-    val collection = when {
-        showArtists -> LibraryCollection.FOLLOWED_ARTISTS
-        page == LibraryPage.Playlists -> if (LibraryCollection.SAVED_PLAYLISTS in available) LibraryCollection.SAVED_PLAYLISTS else LibraryCollection.CREATED_PLAYLISTS
-        page == LibraryPage.Albums -> LibraryCollection.SAVED_ALBUMS
+    var playlistFilter by rememberSaveable(selectedId, openCreatedPlaylists) {
+        mutableStateOf(if (openCreatedPlaylists) "created" else "all")
+    }
+    val collection = when (page) {
+        LibraryPage.Artists -> LibraryCollection.FOLLOWED_ARTISTS
+        LibraryPage.Playlists -> if (LibraryCollection.SAVED_PLAYLISTS in available) LibraryCollection.SAVED_PLAYLISTS else LibraryCollection.CREATED_PLAYLISTS
+        LibraryPage.Albums -> LibraryCollection.SAVED_ALBUMS
         else -> LibraryCollection.LIKED_TRACKS
     }
     val needsCreated = page == LibraryPage.Playlists && collection != LibraryCollection.CREATED_PLAYLISTS && LibraryCollection.CREATED_PLAYLISTS in available
     val resolvedCreatedViewModel: SourceContentViewModel? = createdViewModel
         ?: if (needsCreated) hiltViewModel(key = "source-library-created:${category?.name ?: "main"}") else null
     val createdState = resolvedCreatedViewModel?.state?.collectAsState()?.value
-    val listState = rememberSaveable(selectedId, page, showArtists, saver = LazyListState.Saver) { LazyListState() }
+    val listState = rememberSaveable(selectedId, page, saver = LazyListState.Saver) { LazyListState() }
     val nav = LocalNavController.current
     val openPage: (LibraryPage) -> Unit = { value ->
         if (style == LibraryStyle.Default && category == null) selectedPage = value
@@ -731,10 +751,11 @@ fun SourceLibraryScreen(
     }
     val bottom = LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
     val choices = remember(providers) { libraryProviders(providers) }
-    val landscape = rememberDeviceInfo().isLandscape
+    val landscape = rememberDeviceInfo().usesWideLayout
+    val collectionHorizontalPadding = if (landscape) 32.dp else 16.dp
+    val collectionRowPadding = if (landscape) 0.dp else 4.dp
     val colors = LocalGlassColors.current
     val tabPosition = remember { Animatable(pages.indexOf(page).coerceAtLeast(0).toFloat(), 0.001f) }
-    val title = if (showArtists) "关注歌手" else stringResource(if (category == null) R.string.app_tab_library else page.titleRes)
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     var searchActive by rememberSaveable { mutableStateOf(false) }
     val selection = remember(selectedId, collection) { mutableStateOf<Pair<Track, Rect>?>(null) }
@@ -746,16 +767,29 @@ fun SourceLibraryScreen(
         viewModel = viewModel, queueRequest = SourceContentRequest.Library(collection, selectedId), randomStart = true)
     fun playVisible(tracks: List<Track>, index: Int, randomStart: Boolean = false) {
         if (query.text.isNotBlank()) {
-            sourceLibrarySearchQueue("source-library-search:$selectedId:${collection.name}", libraryCollectionTitle(collection), tracks, index)
+            viewModel.filteredLibraryQueue(tracks, index, libraryCollectionTitle(collection), query.text.trim())
                 ?.let { player?.playQueue(it, randomStart = randomStart) }
         } else if (randomStart) playAll(tracks, index) else play(tracks, index)
     }
     SourceBrowseScrollRequests(listState)
-    val categoryOverview = style == LibraryStyle.AppleMusic && category == null && initialCollection == null && !showArtists
+    val categoryOverview = style == LibraryStyle.AppleMusic && category == null && initialCollection == null
     val hasCoreCollection = collection in available && page !in setOf(LibraryPage.Cloud, LibraryPage.History, LibraryPage.Downloads)
-    val libraryRequest = remember(collection) { SourceContentRequest.Library(collection) }
-    val createdLibraryRequest = remember { SourceContentRequest.Library(LibraryCollection.CREATED_PLAYLISTS) }
-    LaunchedEffect(collection, page, selectedId, categoryOverview, hasCoreCollection, resolvedCreatedViewModel) {
+    val includeLikedPlaylist = selectedId == ProviderIds.NETEASE && page == LibraryPage.Playlists
+    val libraryRequest = remember(collection, routeProviderId, includeLikedPlaylist) {
+        SourceContentRequest.Library(
+            collection,
+            providerId = routeProviderId,
+            includeLikedPlaylist = includeLikedPlaylist && collection == LibraryCollection.CREATED_PLAYLISTS,
+        )
+    }
+    val createdLibraryRequest = remember(routeProviderId, includeLikedPlaylist) {
+        SourceContentRequest.Library(
+            LibraryCollection.CREATED_PLAYLISTS,
+            providerId = routeProviderId,
+            includeLikedPlaylist = includeLikedPlaylist,
+        )
+    }
+    LaunchedEffect(libraryRequest, createdLibraryRequest, page, selectedId, categoryOverview, hasCoreCollection, resolvedCreatedViewModel) {
         if (!categoryOverview && hasCoreCollection) viewModel.open(libraryRequest)
         if (!categoryOverview && needsCreated) resolvedCreatedViewModel?.open(createdLibraryRequest)
     }
@@ -772,23 +806,34 @@ fun SourceLibraryScreen(
         } else if (defaultPage == LibraryPage.History && preferences?.get(ListeningHistoryEnabledKey) != false) Screen.History.navigate(nav)
     }
     if (categoryOverview) {
+        val categories = if (LibraryCollection.FOLLOWED_ARTISTS in available) overviewPages + LibraryPage.Artists else overviewPages
         MeiloXPinnedListPage(title = stringResource(R.string.app_tab_library), bottomPadding = bottom,
-            horizontalContentPadding = 6.dp, largeTitleHorizontalPadding = 14.dp,
-            verticalArrangement = Arrangement.spacedBy(0.dp), backgroundColor = if (colors.isDark) colors.groupedBackground else Color.White,
+            horizontalContentPadding = 0.dp, largeTitleHorizontalPadding = 20.dp,
+            verticalArrangement = Arrangement.spacedBy(0.dp), backgroundColor = appleMusicLibraryBackground(),
             onNavigateBack = if (isNavigationTab) null else ({ nav.navigateUp() }), actions = { listOfNotNull(
-                sourceOptionsHeaderAction("source-library-provider", "music.note.list", stringResource(R.string.source_choose), selectedId, choices.map { it.id to it.displayName }, viewModel::selectProvider),
+                sourceOptionsHeaderAction("source-library-provider", "music.note.list", stringResource(R.string.source_choose), selectedId, choices.map { it.id to it.displayName }, selectProvider),
                 if (isNavigationTab) globalProfileHeaderAction() else null) }) {
-            overviewPages.forEachIndexed { index, pageItem -> item("source-library-category:${pageItem.name}") {
-                GlasmioListRow(title = stringResource(pageItem.titleRes), leading = { SfIcon(pageItem.symbol, null, tint = colors.accent) },
-                    showTopSeparator = index > 0, onClick = { Screen.LibraryCategory.navigate(nav) { addPath(pageItem.name) } })
-            } }
-            if (LibraryCollection.FOLLOWED_ARTISTS in available) item("source-library-artists") {
-                GlasmioListRow(title = "关注歌手", systemName = "person.2", onClick = { showArtists = true })
+            categories.forEachIndexed { index, pageItem ->
+                val followedArtists = pageItem == LibraryPage.Artists
+                item(if (followedArtists) "source-library-artists" else "source-library-category:${pageItem.name}") {
+                    GlasmioListRow(
+                        title = stringResource(if (followedArtists) R.string.library_followed_artists else pageItem.titleRes),
+                        systemName = when (pageItem) {
+                            LibraryPage.Artists -> "microphone.dynamic.on.stand"
+                            LibraryPage.Albums -> "square.stack"
+                            LibraryPage.Cloud -> "icloud"
+                            LibraryPage.Podcasts -> "microphone"
+                            else -> pageItem.symbol.systemName
+                        },
+                        showTopSeparator = index > 0,
+                        onClick = { openPage(pageItem) },
+                    )
+                }
             }
         }
         return
     }
-    if (page == LibraryPage.Downloads && !showArtists) {
+    if (page == LibraryPage.Downloads) {
         LibraryDownloadsPage(isNavigationTab, category != null, pages, openPage, listState, tabPosition)
         return
     }
@@ -802,17 +847,20 @@ fun SourceLibraryScreen(
                     loaded.error == null && !loaded.cachedSnapshot &&
                     SourceCapability.ACCOUNT in provider?.capabilities.orEmpty() && loaded.account == null)
         }
+    val contentBackground = if (style == LibraryStyle.AppleMusic && (page == LibraryPage.Artists || page == LibraryPage.Albums)) {
+        appleMusicLibraryBackground()
+    } else null
     if (requiresSignIn) {
-        MeiloXPinnedListPage(title = title, bottomPadding = bottom,
-            onNavigateBack = if (showArtists) ({ showArtists = false }) else if (isNavigationTab) null else ({ nav.navigateUp() }),
+        MeiloXPinnedListPage(title = title, bottomPadding = bottom, backgroundColor = contentBackground,
+            onNavigateBack = if (isNavigationTab) null else ({ nav.navigateUp() }),
             actions = { listOfNotNull(
                 sourceOptionsHeaderAction("source-library-provider", "music.note.list", stringResource(R.string.source_choose), selectedId,
-                    choices.map { it.id to it.displayName }, viewModel::selectProvider),
+                    choices.map { it.id to it.displayName }, selectProvider),
                 if (isNavigationTab) globalProfileHeaderAction() else null) }) {
             if (category == null) item("signed-out-downloads") {
                 GlasmioGroupedList {
                     GlasmioListRow(title = stringResource(R.string.app_tab_library_downloads),
-                        leading = { SfIcon(LibraryPage.Downloads.symbol, null, tint = colors.accent) },
+                        systemName = LibraryPage.Downloads.symbol.systemName,
                         showTopSeparator = false,
                         onClick = { Screen.LibraryCategory.navigate(nav) { addPath(LibraryPage.Downloads.name) } })
                 }
@@ -836,7 +884,7 @@ fun SourceLibraryScreen(
     }
     val featureOwner = "$selectedId:${System.identityHashCode(provider)}:${provider?.version.orEmpty()}:${accountRevision.orEmpty()}"
     val online = remember(context) { dagger.hilt.android.EntryPointAccessors.fromApplication(context, SourceLibraryOnlineEntryPoint::class.java) }
-    val mergePodcasts = style == LibraryStyle.Default && category == null && page == LibraryPage.Albums && hasPodcasts && !showArtists
+    val mergePodcasts = style == LibraryStyle.Default && category == null && page == LibraryPage.Albums && hasPodcasts
     val podcastViewModel: PodcastViewModel? = if (mergePodcasts) sourceLibraryFeatureViewModel("library-podcasts:$featureOwner") {
         PodcastViewModel(online.repository().screen("library-podcasts", selectedId), initialTab = PodcastTab.Subscriptions)
     } else null
@@ -845,32 +893,37 @@ fun SourceLibraryScreen(
         podcastViewModel?.selectTab(PodcastTab.Subscriptions)
         podcastViewModel?.ensureSubscriptionsLoaded()
     }
-    val cloudViewModel: CloudMusicViewModel? = if (page == LibraryPage.Cloud && !showArtists) sourceLibraryFeatureViewModel("library-cloud:$featureOwner") {
-        CloudMusicViewModel(online.repository().screen("library-cloud", selectedId))
+    val cloudViewModel: CloudMusicViewModel? = if (page == LibraryPage.Cloud) sourceLibraryFeatureViewModel("library-cloud:$featureOwner") {
+        CloudMusicViewModel(online.repository().screen("library-cloud", selectedId), online.router())
     } else null
     val cloudState = cloudViewModel?.state?.collectAsState()?.value
-    val historyViewModel: HistoryViewModel? = if (page == LibraryPage.History && !showArtists) sourceLibraryFeatureViewModel("library-history:$featureOwner") {
+    val historyViewModel: HistoryViewModel? = if (page == LibraryPage.History) sourceLibraryFeatureViewModel("library-history:$featureOwner") {
         HistoryViewModel(online.history(), online.repository().screen("library-history", selectedId))
     } else null
     val historyState = historyViewModel?.state?.collectAsState()?.value ?: HistoryUiState()
     val ownState = if (!hasCoreCollection) SourceContentState(providerId = selectedId)
-        else state.takeIf { it.providerId == selectedId } ?: SourceContentState(providerId = selectedId, loading = true)
+        else state.takeIf { it.providerId == selectedId && (it.items.firstOrNull()?.ref?.type ?: collection.type) == collection.type }
+            ?: SourceContentState(providerId = selectedId, loading = true)
     val canLocateLikedTrack = selectedId == ProviderIds.NETEASE && hasCoreCollection &&
-        page == LibraryPage.Songs && !showArtists
+        page == LibraryPage.Songs
     val extra = createdState?.takeIf { needsCreated && it.providerId == selectedId }
-    val displayed = remember(page, showArtists, playlistFilter, collection, ownState.items, extra?.items) {
-        if (page == LibraryPage.Playlists && !showArtists) when (playlistFilter) {
+    val likedPlaylist = (extra ?: ownState).likedPlaylist.takeIf { includeLikedPlaylist }
+    val likedPlaylistRef = likedPlaylist?.ref
+    val likedPlaylistTitle = stringResource(R.string.library_liked_playlist_title)
+    val displayed = remember(page, playlistFilter, collection, ownState.items, extra?.items) {
+        if (page == LibraryPage.Playlists) when (playlistFilter) {
             "created" -> if (collection == LibraryCollection.CREATED_PLAYLISTS) ownState.items else extra?.items.orEmpty()
             "saved" -> if (collection == LibraryCollection.SAVED_PLAYLISTS) ownState.items else emptyList()
             else -> (extra?.items.orEmpty() + ownState.items).distinctBy { it.ref }
         } else ownState.items
     }
-    val filtered = remember(displayed, query.text) {
+    val filtered = remember(displayed, query.text, likedPlaylistRef, likedPlaylistTitle) {
         val needle = query.text.trim()
         if (needle.isEmpty()) displayed
         else displayed.filter { item -> item.title.contains(needle, true) || when (item) {
-            is SourceItem.TrackItem -> item.track.artists.any { it.name.contains(needle, true) } || item.track.album.title.contains(needle, true)
-            is SourceItem.PlaylistItem -> item.playlist.creatorName.contains(needle, true)
+            is SourceItem.TrackItem -> item.track.matchesLibraryQuery(needle)
+            is SourceItem.PlaylistItem -> item.playlist.creatorName.contains(needle, true) ||
+                (item.ref == likedPlaylistRef && likedPlaylistTitle.contains(needle, true))
             is SourceItem.AlbumItem -> item.album.artists.any { it.name.contains(needle, true) }
             is SourceItem.ArtistItem -> item.artist.name.contains(needle, true)
         } }
@@ -878,6 +931,7 @@ fun SourceLibraryScreen(
     val filteredTracks = remember(filtered) {
         filtered.mapNotNull { (it as? SourceItem.TrackItem)?.track }
     }
+    val trackFavorites = if (page == LibraryPage.Songs) viewModel.trackFavorites.state.collectAsStateWithLifecycle().value else null
     val currentFilteredTracks = rememberUpdatedState(filteredTracks)
     val playingMetadata = player?.mediaMetadata?.collectAsStateWithLifecycle()
     val playingTrack = remember(playingMetadata) {
@@ -887,7 +941,7 @@ fun SourceLibraryScreen(
     val currentPlayVisible = rememberUpdatedState<(List<Track>, Int, Boolean) -> Unit> { tracks, index, randomStart ->
         playVisible(tracks, index, randomStart)
     }
-    val rowPaddingModifier = remember(landscape) { Modifier.padding(horizontal = if (landscape) 0.dp else 4.dp) }
+    val rowPaddingModifier = remember(collectionRowPadding) { Modifier.padding(horizontal = collectionRowPadding) }
     val lastFilteredRef = filtered.lastOrNull()?.ref
     val combined = ownState.copy(items = displayed, loading = ownState.loading || extra?.loading == true,
         hasMore = ownState.hasMore || extra?.hasMore == true, error = ownState.error ?: extra?.error)
@@ -945,7 +999,7 @@ fun SourceLibraryScreen(
     val rankAccount = ownState.account ?: extra?.account
     val shareContent = if (
         LocalLibrarySharePresenter.current != null && !landscape &&
-        page == LibraryPage.Songs && !showArtists && hasCoreCollection
+        page == LibraryPage.Songs && hasCoreCollection
     ) remember(listState) { LibraryShareContent() } else null
     val sharePageStable = rememberUpdatedState(!collectionLoading && combined.error == null)
     val shareContentStable = remember(shareContent, listState, isNavigationTab) {
@@ -961,7 +1015,7 @@ fun SourceLibraryScreen(
             visibleItems.any { val key = it.key; key is String && key in activeArtworks } && visibleItems.all {
                 when (val key = it.key) {
                     "source-library-large-title", "source-library-search", "source-library-pages",
-                    "source-library-play-all", "source-library-top-divider" -> true
+                    "source-library-play-all" -> true
                     else -> key is String && key in activeArtworks
                 }
             }
@@ -969,12 +1023,12 @@ fun SourceLibraryScreen(
     }
     registerMeiloXNavigationViewport(listState)
     MeiloXPinnedPage(title = title, bottomPadding = bottom, collapseProgressProvider = collapseProvider,
+        backgroundColor = contentBackground,
         scrollBarState = listState,
         topBarBlurProgressProvider = scrollEdgeProvider,
-        onNavigateBack = if (showArtists) ({ showArtists = false }) else if (isNavigationTab) null else ({ nav.navigateUp() }),
+        onNavigateBack = if (isNavigationTab) null else ({ nav.navigateUp() }),
         actions = { listOfNotNull(
-            sourceOptionsHeaderAction("source-library-provider", "music.note.list", stringResource(R.string.source_choose), selectedId, choices.map { it.id to it.displayName }, viewModel::selectProvider),
-            if (LibraryCollection.FOLLOWED_ARTISTS in available && !showArtists) sourceOptionsHeaderAction("source-library-more", "line.3.horizontal.decrease", "媒体库分类", "", listOf("artists" to "关注歌手"), { showArtists = true }) else null,
+            sourceOptionsHeaderAction("source-library-provider", "music.note.list", stringResource(R.string.source_choose), selectedId, choices.map { it.id to it.displayName }, selectProvider),
             if (page == LibraryPage.Playlists && PlaylistEditAction.CREATE in (provider as? PlaylistEditCapability)?.playlistEditActions.orEmpty()) meiloxHeaderAction("source-library-create", "新建歌单", { navigateSourcePlaylistEditor(nav, selectedId) }) { SfIcon("plus", null) } else null,
             if (page == LibraryPage.Cloud && cloudViewModel != null && cloudState?.canUpload == true) meiloxHeaderAction("source-library-upload", stringResource(R.string.cloud_upload),
                 { cloudViewModel.upload() }, enabled = cloudState?.isUploading != true) { SfIcon("arrow.up.circle.fill", null) } else null,
@@ -996,7 +1050,7 @@ fun SourceLibraryScreen(
                 LazyColumn(state = listState,
                     modifier = Modifier.fillMaxSize().trackPressViewport(),
                     contentPadding = glasmioHorizontalContentPadding(PaddingValues(
-                    start = if (landscape) 32.dp else 16.dp, end = if (landscape) 32.dp else 16.dp,
+                    start = collectionHorizontalPadding, end = collectionHorizontalPadding,
                     top = contentPadding.calculateTopPadding() + if (landscape) LandscapeSearchTopAdjustment else 0.dp,
                     bottom = contentPadding.calculateBottomPadding())), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                     if (showsLargeTitle) item("source-library-large-title") {
@@ -1010,13 +1064,13 @@ fun SourceLibraryScreen(
                         onActiveChange = { searchActive = it }, onClose = { query = TextFieldValue(); searchActive = false },
                         placeholder = stringResource(R.string.search_bar_search), closeContentDescription = stringResource(R.string.cancel),
                         onSearch = { focus.clearFocus() }, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) }
-                    if (category == null && !showArtists) item("source-library-pages") { GlasmioSegmentedControl(
+                    if (category == null) item("source-library-pages") { GlasmioSegmentedControl(
                         items = pages.map { it to stringResource(it.titleRes) }, selected = page, onSelected = openPage,
                         positionAnimation = tabPosition, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) }
-                    if (page == LibraryPage.Playlists && !showArtists) item("source-library-filter") { GlasmioSegmentedControl(
+                    if (page == LibraryPage.Playlists) item("source-library-filter") { GlasmioSegmentedControl(
                         items = listOf("all" to stringResource(R.string.library_filter_all), "created" to stringResource(R.string.library_filter_created), "saved" to stringResource(R.string.library_filter_subscribed)),
                         selected = playlistFilter, onSelected = { playlistFilter = it }, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) }
-                    if (page == LibraryPage.Playlists && !showArtists && query.text.isBlank() && hasListeningRank && rankAccount != null) {
+                    if (page == LibraryPage.Playlists && query.text.isBlank() && hasListeningRank && rankAccount != null) {
                         item("source-library-playlist-rank") {
                             GlasmioGroupedList(Modifier.padding(bottom = 12.dp)) {
                                 GlasmioListRow(title = stringResource(R.string.account_listening_rank), systemName = "chart.bar.xaxis",
@@ -1029,7 +1083,7 @@ fun SourceLibraryScreen(
                             }
                         }
                     }
-                    if (page == LibraryPage.Songs && !showArtists && filtered.isNotEmpty()) item("source-library-play-all") {
+                    if (page == LibraryPage.Songs && filtered.isNotEmpty()) item("source-library-play-all") {
                         LibraryShareIndication(shareContent) {
                             GlasmioGroupedList(Modifier.padding(bottom = 12.dp)) {
                                 GlasmioListRow(title = stringResource(R.string.library_play_all), systemName = "play.fill", showTopSeparator = false,
@@ -1039,16 +1093,12 @@ fun SourceLibraryScreen(
                             }
                         }
                     }
-                    if (page == LibraryPage.Cloud && !showArtists) {
-                        cloudState?.let { libraryCloudItems(it, player, query.text.trim(), ownerKey = cloudViewModel) { cloudViewModel?.loadMore() } }
-                    } else if (page == LibraryPage.History && !showArtists) {
+                    if (page == LibraryPage.Cloud) {
+                        cloudState?.let { libraryCloudItems(it, player, query.text.trim(), cloudViewModel) }
+                    } else if (page == LibraryPage.History) {
                         libraryHistoryItems(historyState, player, query.text.trim())
                     } else {
-                    if (page in setOf(LibraryPage.Playlists, LibraryPage.Songs) && !showArtists && filtered.isNotEmpty()) item("source-library-top-divider") {
-                        HorizontalDivider(Modifier.padding(horizontal = if (landscape) 0.dp else 4.dp),
-                            thickness = 0.5.dp, color = songListDividerColor())
-                    }
-                    if (page == LibraryPage.Albums || showArtists) {
+                    if (page == LibraryPage.Albums) {
                         if (mergePodcasts && hasCoreCollection) item("source-library-albums-heading") {
                             Box(Modifier.padding(bottom = 12.dp)) { LibraryCollectionHeading(stringResource(R.string.library_page_albums)) }
                         }
@@ -1093,7 +1143,7 @@ fun SourceLibraryScreen(
                                         image = item.artworkUrl, title = item.title, artist = artistText,
                                         detail = detailText, album = item.track.album.title,
                                         isCurrentTrack = isCurrentTrack, fullWidthTrackPress = true,
-                                        favorite = true, showDivider = item.ref != lastFilteredRef,
+                                        favorite = trackFavorites?.get(trackRef) != false, showDivider = item.ref != lastFilteredRef,
                                         copyNamesOnLongPress = true,
                                         onClick = onTrackClick,
                                         onMore = onTrackMore, menuAnchorState = trackMenuAnchor, trackRef = item.ref,
@@ -1101,20 +1151,44 @@ fun SourceLibraryScreen(
                                 }
                             }
                             is SourceItem.PlaylistItem -> {
+                                val isLikedPlaylist = item.ref == likedPlaylistRef
                                 val onPlaylistClick = remember(nav, item.ref) {
                                     { navigateSourceContent(nav, item.ref) }
                                 }
-                                LandscapeMediaRow(modifier = rowPaddingModifier, image = item.artworkUrl,
-                                    title = item.title, artist = item.playlist.creatorName, detail = stringResource(R.string.playlist_song_count, item.playlist.trackCount),
-                                    onClick = onPlaylistClick, navigationArrow = true,
-                                    showPressIndication = true, showDivider = item.ref != lastFilteredRef)
+                                LibraryPlaylistRow(
+                                    modifier = rowPaddingModifier,
+                                    image = if (isLikedPlaylist) likedPlaylist?.artworkUrl.orEmpty() else item.artworkUrl,
+                                    title = if (isLikedPlaylist) likedPlaylistTitle else item.title,
+                                    creator = item.playlist.creatorName,
+                                    trackCount = item.playlist.trackCount,
+                                    onClick = onPlaylistClick,
+                                    showDivider = item.ref != lastFilteredRef,
+                                    isLikedPlaylist = isLikedPlaylist,
+                                )
+                            }
+                            is SourceItem.ArtistItem -> {
+                                val onArtistClick = remember(nav, item.ref) {
+                                    { navigateSourceContent(nav, item.ref) }
+                                }
+                                LandscapeMediaRow(
+                                    modifier = rowPaddingModifier,
+                                    image = item.artworkUrl,
+                                    title = item.title,
+                                    artist = item.artist.aliases.ifEmpty { item.artist.alternateNames }.joinToString(" "),
+                                    detail = item.artist.trackCount?.let { stringResource(R.string.playlist_song_count, it) }.orEmpty(),
+                                    onClick = onArtistClick,
+                                    navigationArrow = true,
+                                    fullWidthTrackPress = true,
+                                    showDivider = item.ref != lastFilteredRef,
+                                    artworkShape = CircleShape,
+                                )
                             }
                             else -> Unit
                         }
                     }
-                        if (hasCoreCollection) sourceBrowseStatus(combined, filtered.size, emptyText,
-                            emptySymbol = if (showArtists) SfSymbol.PersonFilled else page.symbol,
-                            trackSkeleton = page == LibraryPage.Songs && !showArtists,
+                        if (hasCoreCollection || page == LibraryPage.Artists) sourceBrowseStatus(combined, filtered.size, emptyText,
+                            emptySymbol = page.symbol,
+                            trackSkeleton = page == LibraryPage.Songs,
                             onRetry = { refresh() }, onLoadMore = ::more, onConfigure = { openSourceConfiguration(viewModel.pluginId(), nav) })
                         if (mergePodcasts && podcastViewModel != null && podcastState != null) {
                             item("source-library-podcasts-heading") { Box(Modifier.padding(bottom = 12.dp)) { LibraryCollectionHeading(stringResource(R.string.library_page_podcasts)) } }
@@ -1127,8 +1201,8 @@ fun SourceLibraryScreen(
             if (canLocateLikedTrack && !searchActive && query.text.isBlank() && filtered.isNotEmpty()) {
                 SourceTrackLocateButton(
                     viewModel, libraryRequest, ownState, listState,
-                    // Search, play actions, divider, and the optional title and page tabs.
-                    leadingItems = 3 + (if (landscape) 0 else 1) + (if (category == null) 1 else 0),
+                    // Search, play actions, and the optional title and page tabs.
+                    leadingItems = 2 + (if (showsLargeTitle) 1 else 0) + (if (category == null) 1 else 0),
                     modifier = Modifier.align(Alignment.BottomEnd),
                 )
             }
@@ -1144,6 +1218,7 @@ fun SourceLibraryScreen(
 @dagger.hilt.EntryPoint
 @dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
 internal interface SourceLibraryOnlineEntryPoint {
+    fun router(): com.ljyh.mei.source.core.SourceRouter
     fun repository(): com.ljyh.mei.source.shared.SharedOnlineRepository
     fun history(): com.ljyh.mei.di.repository.HistoryRepository
 }
@@ -1347,7 +1422,7 @@ private fun libraryCollectionEmpty(collection: LibraryCollection, playlistFilter
         else -> R.string.library_empty_collected
     })
     LibraryCollection.SAVED_ALBUMS -> stringResource(R.string.library_empty_albums)
-    LibraryCollection.FOLLOWED_ARTISTS -> "暂无关注歌手"
+    LibraryCollection.FOLLOWED_ARTISTS -> stringResource(R.string.library_empty_followed_artists)
 }
 
 private fun sourceBrowseErrorText(code: SourceErrorCode): String = when (code) {

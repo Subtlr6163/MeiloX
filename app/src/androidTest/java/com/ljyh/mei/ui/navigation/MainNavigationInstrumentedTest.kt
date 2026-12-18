@@ -1,5 +1,8 @@
 package com.ljyh.mei.ui.navigation
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -42,6 +45,7 @@ import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -50,6 +54,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollToNode
@@ -66,6 +71,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ljyh.mei.MainActivity
+import com.ljyh.mei.PlayerPageHost
 import com.ljyh.mei.R
 import com.ljyh.mei.constants.AllowConcurrentPlaybackKey
 import com.ljyh.mei.constants.CloudMusicEnabledKey
@@ -93,6 +99,7 @@ import com.ljyh.mei.ui.screen.about.StartupUpdate
 import com.ljyh.mei.ui.screen.about.StartupUpdateViewModel
 import com.ljyh.mei.utils.dataStore
 import io.github.neoruaa.glasmio.core.swipeBackExcluded
+import io.github.neoruaa.glasmio.scaffold.GlasmioOverscrollHost
 import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavDisplay
 import io.github.neoruaa.glasmio.scaffold.navigation.GlasmioNavHeaderMotion
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +139,47 @@ class MainNavigationInstrumentedTest {
             hasClickAction()
 
     @Test
+    fun installedLinkFiltersOnlyClaimSupportedMusicPages() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        fun handles(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.packageName)
+            .resolveActivity(context.packageManager)?.className == MainActivity::class.java.name
+        for (kind in listOf("song", "playlist", "album", "artist")) {
+            assertTrue(handles("https://music.163.com/$kind?id=1"))
+            assertTrue(handles("http://y.music.163.com/m/$kind/?id=2"))
+            if (Build.VERSION.SDK_INT >= 35) assertTrue(handles("https://music.163.com/#/$kind?id=3"))
+        }
+        assertTrue(handles("https://st.music.163.com/listen-together/share?roomId=one&inviterId=2"))
+        for (url in listOf("https://music.163.com/", "https://music.163.com/user/home?id=1",
+            "https://music.163.com/st/platform/bind", "https://y.music.163.com/m/mv?id=1",
+            "https://music.163.com/#/user/binding", "https://music.163.com/user/#/song?id=1",
+            "https://st.music.163.com/g/device", "https://st.music.163.com/listen-together-news")) {
+            assertTrue(url, !handles(url))
+        }
+    }
+
+    @Test
+    fun anotherInvitationUpdatesTheVisibleRoomLinkWithoutStackingPages() {
+        fun invitation(room: String) = "https://st.music.163.com/listen-together/share?roomId=$room&inviterId=42"
+        fun awaitInvitation(url: String) {
+            val field = hasSetTextAction() and hasText(url)
+            compose.waitUntil(15_000) { exists(field, unmerged = true) }
+            compose.onNode(field, useUnmergedTree = true).assertIsDisplayed()
+        }
+        for (room in listOf("first", "second")) {
+            val url = invitation(room)
+            compose.activityRule.scenario.onActivity { activity ->
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(activity.packageName))
+            }
+            awaitInvitation(url)
+        }
+        compose.activityRule.scenario.recreate()
+        awaitInvitation(invitation("second"))
+        compose.onNodeWithContentDescription(text(R.string.navigation_back)).performClick()
+        compose.waitUntil(10_000) { !exists(page(Screen.ListenTogether.route), unmerged = true) }
+    }
+
+    @Test
     fun listTitleHandoffUsesBothThresholdsAndCompactOnlyStartsVisible() {
         val showsLargeTitle = mutableStateOf(true)
         lateinit var titleProgress: State<Float>
@@ -161,6 +209,28 @@ class MainNavigationInstrumentedTest {
         assertProgressAt(20, 0f)
         compose.runOnIdle { showsLargeTitle.value = false }
         compose.runOnIdle { assertEquals(1f, titleProgress.value, .001f) }
+    }
+
+    @Test
+    fun backHistoryKeepsTapBehaviorAndPopsDirectlyToAnAncestor() = withNavigationPreferences {
+        assumeTrue(SupportsNavigationBackHistory)
+        openTab(Index.Settings)
+        clickListItem(Screen.Setting.route, R.string.general_settings)
+        clickListItem(Screen.GeneralSettings.route, R.string.mcp_title)
+        val back = compose.onNodeWithContentDescription(text(R.string.navigation_back))
+        back.performClick()
+        compose.onNode(page(Screen.GeneralSettings.route), useUnmergedTree = true).assertIsDisplayed()
+
+        clickListItem(Screen.GeneralSettings.route, R.string.mcp_title)
+        back.performTouchInput { longClick() }
+        val parent = hasText(text(R.string.general_settings)) and hasClickAction()
+        val root = hasText(text(R.string.settings)) and hasClickAction()
+        compose.waitUntil(5_000) { exists(parent) && exists(root) }
+        compose.onNode(root).performClick()
+
+        assertDestinationChrome(Index.Settings, topLevel = true)
+        compose.onNode(page(Screen.GeneralSettings.route), useUnmergedTree = true).assertDoesNotExist()
+        compose.onNode(page(Screen.LocalMcpSettings.route), useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test
@@ -260,6 +330,44 @@ class MainNavigationInstrumentedTest {
     }
 
     @Test
+    fun coveringThePageMidDragReleasesTheListWithoutResettingIt() {
+        val visible = mutableStateOf(true)
+        val transitioning = mutableStateOf(true)
+        val list = LazyListState()
+        compose.runOnUiThread {
+            compose.activity.setContent {
+                PlayerPageHost(visible, transitioning) {
+                    GlasmioOverscrollHost {
+                        LazyColumn(Modifier.fillMaxSize(), state = list) {
+                            items(100) { Box(Modifier.fillMaxWidth().height(56.dp)) }
+                        }
+                    }
+                }
+            }
+        }
+        val page = compose.onRoot()
+        page.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -height * .25f))
+        }
+        val position = compose.runOnIdle {
+            assertTrue(list.isScrollInProgress && list.canScrollBackward && list.canScrollForward)
+            visible.value = false
+            transitioning.value = false
+            list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+        }
+        compose.waitForIdle()
+        page.performTouchInput { up() }
+        compose.runOnIdle {
+            assertTrue("The hidden page must release the active drag", !list.isScrollInProgress)
+            visible.value = true
+        }
+        compose.runOnIdle { assertEquals(position, list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset) }
+        page.performTouchInput { swipeUp(durationMillis = 600) }
+        compose.runOnIdle { assertTrue(list.firstVisibleItemIndex > position.first) }
+    }
+
+    @Test
     fun reverseScrollingRevealsNavigationBeforeThePageReachesItsTop() = withNavigationPreferences {
         openTab(Index.Settings)
         setPreference(KeepBottomBarExpandedKey, false)
@@ -307,10 +415,16 @@ class MainNavigationInstrumentedTest {
     @Test
     fun accountWebPagesUseTheSharedHeaderAndPlayerSafeArea() = withNavigationPreferences {
         val profile = resolvedProfile()
-        assumeTrue("Requires a signed-in source with an account security page",
-            profile.account != null && "account/home" in profile.featureRoutes && "account/security" in profile.featureRoutes)
+        assumeTrue("Requires a signed-in NetEase account with an account security page",
+            profile.providerId == ProviderIds.NETEASE && profile.account != null &&
+                "account/home" in profile.featureRoutes && "account/security" in profile.featureRoutes)
         compose.onNode(profileAction).performClick()
-        clickListItem(Screen.AccountHome.route, R.string.account_security)
+        compose.waitUntil(10_000) { exists(page(Screen.AccountHome.route), unmerged = true) }
+        compose.onNodeWithText(text(R.string.netease_musician)).assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.account_security)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(text(R.string.navigation_back)).performClick()
+        openTab(Index.Settings)
+        clickListItem(Screen.Setting.route, R.string.account_security)
         clickListItem(Screen.AccountSecurity.route, R.string.account_login_protection)
         val page = "MeiloXPage:${Screen.AccountWeb.route}/LoginProtection?providerId=${profile.providerId}"
         compose.waitUntil(10_000) {

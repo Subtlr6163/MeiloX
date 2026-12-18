@@ -18,6 +18,7 @@ import java.net.InetAddress
 import java.util.Base64
 import java.io.IOException
 import java.net.SocketTimeoutException
+import okhttp3.Dns
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
@@ -37,6 +38,17 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.RequestBody.Companion.toRequestBody
 
 class ScriptPluginPolicyTest {
+    @Test fun onlyAnExplicitFullTrackRestrictionChangesPlaybackFailureHandling() {
+        val error = JsonParser.parseString("""{"error":"UNAVAILABLE","reason":"PLAYBACK_RESTRICTED"}""").asJsonObject
+        assertEquals(SourceErrorCode.PLAYBACK_RESTRICTED, scriptErrorCode("playback.resolve", error))
+        assertEquals(SourceErrorCode.UNAVAILABLE, scriptErrorCode("playlist.get", error))
+        error.addProperty("error", "AUTH_EXPIRED")
+        assertEquals(SourceErrorCode.AUTH_EXPIRED, scriptErrorCode("playback.resolve", error))
+        error.remove("reason")
+        error.addProperty("error", "UNAVAILABLE")
+        assertEquals(SourceErrorCode.UNAVAILABLE, scriptErrorCode("playback.resolve", error))
+    }
+
     @Test fun lxCatalogUsesTheMatchedPlatformsIdsAndRejectsAmbiguousRecordings() = runTest {
         val origin = Track(TrackRef("netease", "42"), "Song", listOf(SourceArtist("Artist")), SourceAlbum("Album"), 180_000)
         fun row(json: String) = JsonParser.parseString(json).asJsonObject
@@ -515,6 +527,27 @@ class ScriptPluginPolicyTest {
         catch (_: CancellationException) { }
     }
 
+    @Test fun guestAccountQueriesKeepPublicAlbumReadsAliveUntilTheAccountChanges() {
+        val cache = SourceCatalogCache()
+        val owner = cache.bind("source", "1", null)
+        cache.putAccount(owner, null)
+        val generation = cache.generation(owner)
+        repeat(3) {
+            assertNull(cache.clearAccountAfterFailure(owner, expired = false, locallyAuthenticated = null))
+            assertEquals(generation, cache.generation(owner))
+        }
+        cache.putAccount(owner, SourceAccount(SourceAccountRef(ProviderInstanceId("source"), ProviderAccountId("user")), "User"))
+        assertEquals(generation + 1, cache.clearAccountAfterFailure(owner, expired = false, locallyAuthenticated = null))
+        assertEquals(true to null, cache.account(owner))
+        assertEquals(generation + 2, cache.clearAccountAfterFailure(owner, expired = true, locallyAuthenticated = null))
+        assertEquals(generation + 3, cache.clearAccountAfterFailure(owner, expired = false, locallyAuthenticated = true))
+        assertNull(cache.clearAccountAfterFailure(owner, expired = false, locallyAuthenticated = false))
+        cache.release(owner)
+        assertThrows(CancellationException::class.java) {
+            cache.clearAccountAfterFailure(owner, expired = false, locallyAuthenticated = null)
+        }
+    }
+
     @Test fun catalogMutationsRetireInterleavedIndexesOnSuccessAndFailureWithoutLosingAccountOrTrackReuse() {
         for (fail in listOf(false, true)) {
             val cache = SourceCatalogCache()
@@ -773,9 +806,22 @@ class ScriptPluginPolicyTest {
     }
 
     @Test fun smsLoginDiagnosticsOnlySummarizeKnownStagesAndStatusCodes() {
+        val plugin = BundledSourceProvisioner.NETEASE_ID
+        for (action in listOf("requestMobileSmsCode", "loginWithMobileSms", "loginWithUpSms", "loginWithMobilePassword", "confirmPhoneReuseLogin")) {
+            assertEquals(action, loginTraceAction(plugin, "feature.invoke",
+                json("""{"feature":"login","action":"$action","parameters":{"phone":"private"}}""")))
+        }
+        assertNull(loginTraceAction(plugin, "feature.invoke", json("""{"feature":"login","action":"sessionState"}""")))
+        assertNull(loginTraceAction("org.example.source", "feature.invoke", json("""{"feature":"login","action":"requestMobileSmsCode"}""")))
+
         val frame = json("""{"url":"https://sdk.reg.163.com/uns/sdk/login/mob/sms/v1/login?query=private-query","body":"private-request"}""")
         val label = loginRequestLabel(frame)
         assertEquals("urs-verify", label)
+        assertEquals("urs-send", loginRequestLabel(json("""{"url":"https://sdk.reg.163.com/uns/sdk/login/mob/sms/v1/send"}""")))
+        assertEquals("urs-send", loginRequestLabel(json("""{"url":"https://sdk2.reg.163.com/uns/sdk/login/mob/sms/v1/send"}""")))
+        assertEquals("urs-puzzle-query", loginRequestLabel(json("""{"url":"https://sdk2.reg.163.com/uns/sdk/comp/v1/qy"}""")))
+        assertEquals("phone-reuse-info", loginRequestLabel(json("""{"url":"https://interface3.music.163.com/eapi/login/cellphone/twice/used/user/get"}""")))
+        assertEquals("phone-reuse-confirm", loginRequestLabel(json("""{"url":"https://interface3.music.163.com/eapi/login/cellphone/twice/used/confirm"}""")))
         val response = json("""{"status":200,"body":"{\"result\":\"12022\",\"data\":\"private-body\"}","setCookies":["private-cookie"]}""")
         assertEquals("urs-verify http=200 apiCode=12022", loginResponseSummary(label, response, null))
         val unknown = loginRequestLabel(json("""{"url":"https://example.org/uns/sdk/login/mob/sms/v1/login"}"""))
@@ -1500,24 +1546,26 @@ class ScriptPluginPolicyTest {
         assertNotEquals(revision(legacy, false), revision(verified, false))
     }
 
-    @Test fun privateLyricRequestsNeverFollowRedirects() = runTest {
+    @Test fun privateLyricRequestsUseAccountIdWithoutCookiesOrRedirects() = runTest {
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
         val requests = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, String?>>()
         server.createContext("/") { exchange ->
-            requests.add(exchange.requestURI.path to exchange.requestHeaders.getFirst("Cookie"))
+            requests.add(exchange.requestURI.toString() to exchange.requestHeaders.getFirst("Cookie"))
             exchange.responseHeaders.add("Location", "/redirected")
             exchange.sendResponseHeaders(if (exchange.requestURI.path == "/redirected") 204 else 302, -1)
             exchange.close()
         }
         server.start()
         val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
-            chain.proceed(chain.request().newBuilder().url("http://127.0.0.1:${server.address.port}/lyric").build())
+            val request = chain.request()
+            val url = request.url.newBuilder().scheme("http").host("127.0.0.1").port(server.address.port).build()
+            chain.proceed(request.newBuilder().url(url).build())
         }.build()
         try {
             val policy = ScriptNetworkPolicy(listOf("interface.music.163.com"))
             ScriptNetworkPolicy::class.java.getDeclaredField("client").apply { isAccessible = true }.set(policy, client)
-            assertNull(NeteaseCloudLyricClient(policy).fetch("1", "7", "fixture") {})
-            assertEquals(listOf("/lyric" to "MUSIC_U=fixture"), requests.toList())
+            assertNull(NeteaseCloudLyricClient(policy).fetch("1", "7") {})
+            assertEquals(listOf("/api/cloud/lyric/get?songId=1&userId=7&kv=0&lv=0" to null), requests.toList())
         } finally {
             server.stop(0)
             client.dispatcher.executorService.shutdown()
@@ -1594,6 +1642,25 @@ class ScriptPluginPolicyTest {
         assertEquals(com.ljyh.mei.source.shared.OnlineSessionKind.Web, kind(mapOf("cookie" to "legacy-bare-token==")))
     }
 
+    @Test fun marketReplacementRecoveryRequiresTheExactStableMarkerAndReceipt() {
+        val stableArchive = "89da08e05161c0f6a9218dee7a8f68e130f689e1027823cad532137a40937c48"
+        val stablePayload = "67e37c6b55a1c85faef1c6e9573613b470ea81f694499565b56a7ded58fd3deb"
+        val marketPayload = "b3aaf8465abc9c689cf9eb30be6687c5b124d2cd7a0fdf11948282bc4baea480"
+        val stable = "$stableArchive:$stablePayload"
+        val official = "https://github.com/MeiloX/MeiloX-Netease-Source"
+        val source = BundledSourceProvisioner
+        assertEquals(marketPayload, source.marketReplacementFingerprint(stable, official, marketPayload))
+        assertEquals(marketPayload, source.marketReplacementFingerprint(stable,
+            "https://github.com/NEORUAA/MeiloX-Netease-Source", marketPayload))
+        for (unowned in listOf("external", "removed", "absent", stableArchive, "$stableArchive:$marketPayload")) {
+            assertNull(source.marketReplacementFingerprint(unowned, official, marketPayload))
+        }
+        assertNull(source.marketReplacementFingerprint(stable, null, marketPayload))
+        assertNull(source.marketReplacementFingerprint(stable, "$official-fork", marketPayload))
+        assertNull(source.marketReplacementFingerprint(stable, official, null))
+        assertNull(source.marketReplacementFingerprint(stable, official, stablePayload))
+    }
+
     @Test fun interruptedBundledSwapsRecoverProvenanceWithoutOverwritingExternalPackages() {
         val root = java.nio.file.Files.createTempDirectory("source-transaction").toFile()
         try {
@@ -1617,6 +1684,27 @@ class ScriptPluginPolicyTest {
             BundledSourceProvisioner.recover(root)
             assertEquals("external", marker.readText())
             assertTrue(destination.isDirectory)
+
+            val previous = "${"c".repeat(64)}:${BundledSourceProvisioner.contentFingerprint(destination)}"
+            val otherPayload = "${"d".repeat(64)}:${"e".repeat(64)}"
+            for (initialMarker in listOf(previous, otherPayload)) {
+                assertTrue(destination.renameTo(backup))
+                marker.writeText(initialMarker)
+                journal.writeText("$previous\n$otherPayload")
+                BundledSourceProvisioner.recover(root)
+                assertEquals(previous, marker.readText())
+                assertTrue(destination.isDirectory)
+                assertFalse(backup.exists())
+                assertFalse(journal.exists())
+            }
+            assertTrue(destination.renameTo(backup))
+            java.io.File(backup, "index.js").appendText("modified backup")
+            marker.writeText(previous)
+            journal.writeText("$previous\n$otherPayload")
+            BundledSourceProvisioner.recover(root)
+            assertFalse(destination.exists())
+            assertTrue(backup.isDirectory)
+            assertTrue(journal.isFile)
         } finally { root.deleteRecursively() }
     }
 
@@ -1715,6 +1803,16 @@ class ScriptPluginPolicyTest {
         val page = parser.page(json("""{"items":[{"trackId":"42","title":"Song"}],"hasMore":true,"nextCursor":"page:2"}"""), PageRequest(limit = 1), parser::track)
         assertEquals("page:2", page.nextCursor)
         assertEquals(TrackRef("example.source", "42"), page.items.single().ref)
+    }
+
+    @Test fun likedPlaylistArtworkStripsServerOverlaysBeforeArtworkRegistration() = runTest {
+        val base = "https://p1.music.126.net/cover.jpg?imageView=1&thumbnail=500y500"
+        val original = "$base%7Cwatermark&type=1&image=bG9nbw=="
+        val response = json("""{"playlistId":"favorite","title":"Favorite","artworkUrl":"$original"}""")
+        val parser = ScriptContentParser("netease", 2, emptySet()) { "registered:$it" }
+
+        assertEquals("registered:$base", parser.playlist(response, stripArtworkOverlays = true).artworkUrl)
+        assertEquals("registered:$original", parser.playlist(response).artworkUrl)
     }
 
     @Test fun untrustedCatalogPagesRejectWrongKindsCountsCursorsAndMutationClaims() = runTest {
@@ -2042,26 +2140,53 @@ class ScriptPluginPolicyTest {
     }
 
     @Test
-    fun dnsRejectsPrivateLoopbackSharedAndMappedAddresses() {
-        val blocked = listOf("0.0.0.0", "10.0.0.1", "127.0.0.1", "169.254.169.254", "172.16.0.1",
-            "192.168.1.1", "100.64.0.1", "198.18.0.1", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1", "2002:7f00:1::")
-        blocked.forEach { assertFalse(it, ScriptNetworkPolicy.isPublicAddress(InetAddress.getByName(it))) }
-        assertTrue(ScriptNetworkPolicy.isPublicAddress(InetAddress.getByName("8.8.8.8")))
-        assertTrue(ScriptNetworkPolicy.isPublicAddress(InetAddress.getByName("2606:4700:4700::1111")))
-        for (address in listOf("198.18.0.0", "198.19.255.255", "8.8.8.8", "2606:4700:4700::1111")) {
-            ScriptNetworkPolicy.validateResolvedAddresses(listOf(InetAddress.getByName(address)))
-        }
+    fun networkPolicyUsesSystemDnsResultsWhileKeepingDomainMatching() {
         val policy = ScriptNetworkPolicy(listOf("api.example.com"))
-        assertEquals(SourceErrorCode.PLUGIN, assertThrows(SourceException::class.java) {
-            policy.validateUrl("https://198.18.0.1/api")
-        }.code)
-        for (addresses in listOf(emptyList<InetAddress>()) + blocked.filter { it != "198.18.0.1" }.map { blockedAddress ->
-            listOf(InetAddress.getByName("8.8.8.8"), InetAddress.getByName(blockedAddress))
-        }) {
-            assertEquals(SourceErrorCode.NETWORK, assertThrows(SourceException::class.java) {
-                ScriptNetworkPolicy.validateResolvedAddresses(addresses)
+        assertSame(Dns.SYSTEM, policy.client.dns)
+        for (url in listOf(
+            "https://198.18.0.1/api",
+            "https://127.0.0.1/api",
+            "https://[fdfe:dcba:9876::1]/api",
+            "https://other.example.com/api",
+            "https://service.local/api",
+        )) {
+            assertEquals(url, SourceErrorCode.PLUGIN, assertThrows(SourceException::class.java) {
+                policy.validateUrl(url)
             }.code)
         }
+        val resolved = listOf(
+            "198.18.0.1",
+            "fdfe:dcba:9876::1",
+            "10.0.0.1",
+            "192.168.1.1",
+            "172.16.0.1",
+            "100.64.0.1",
+            "127.0.0.1",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "8.8.8.8",
+            "2606:4700:4700::1111",
+        ).map(InetAddress::getByName)
+        val fakeDns = Dns { resolved }
+        assertEquals(resolved, policy.resolveHost("api.example.com", fakeDns))
+
+        val requested = mutableListOf<String>()
+        val strict = ScriptNetworkPolicy(listOf("api.example.com"), strictRedirects = true, onMissingDomain = { requested += it })
+        assertEquals(resolved, strict.resolveHost("api.example.com", fakeDns))
+        var invoked = false
+        val guardedDns = Dns { invoked = true; resolved }
+        assertEquals(SourceErrorCode.PERMISSION_DENIED, assertThrows(SourceException::class.java) {
+            strict.resolveHost("other.example.com", guardedDns)
+        }.code)
+        assertEquals(SourceErrorCode.PLUGIN, assertThrows(SourceException::class.java) {
+            strict.resolveHost("198.18.0.1", guardedDns)
+        }.code)
+        assertEquals(SourceErrorCode.PERMISSION_DENIED, assertThrows(SourceException::class.java) {
+            strict.client.dns.lookup("unapproved.example.com")
+        }.code)
+        assertFalse(invoked)
+        assertTrue(requested.isEmpty())
     }
 
     @Test

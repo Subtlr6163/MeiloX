@@ -1,5 +1,6 @@
 package com.ljyh.mei.ui.component.player.component
 
+import com.ljyh.mei.ui.component.sheet.SheetCardGroupSpacing
 import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import com.ljyh.mei.ui.component.sheet.MeiloXBottomSheet
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -31,7 +32,6 @@ import com.ljyh.mei.playback.PrivateFmScene
 import com.ljyh.mei.ui.component.sheet.rememberMeiloXSheetDismissal
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.core.LocalGlassColors
-import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdge
@@ -48,7 +48,6 @@ import kotlinx.coroutines.CancellationException
 @Composable
 fun PrivateFmModeSelector(
     connection: PlayerConnection,
-    backdrop: Backdrop,
     onChooseScene: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -89,7 +88,6 @@ fun PrivateFmModeSelector(
                     }
                 }
             },
-            backdrop = backdrop,
         )
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
     }
@@ -147,7 +145,7 @@ fun PrivateFmSceneSheet(connection: PlayerConnection, onDismissRequest: () -> Un
                 end = 16.dp,
                 bottom = padding.calculateBottomPadding() + 16.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(24.dp),
+            verticalArrangement = Arrangement.spacedBy(SheetCardGroupSpacing),
         ) {
             if (loading) item {
                 Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {

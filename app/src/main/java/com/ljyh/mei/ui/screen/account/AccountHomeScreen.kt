@@ -7,7 +7,6 @@ import io.github.neoruaa.glasmio.ui.*
 import io.github.neoruaa.glasmio.scaffold.*
 
 import androidx.annotation.OptIn
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,7 +35,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,9 +44,11 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -57,7 +57,12 @@ import androidx.media3.common.util.UnstableApi
 import coil3.compose.AsyncImage
 import com.kyant.capsule.ContinuousRoundedRectangle
 import com.ljyh.mei.R
+import com.ljyh.mei.constants.LibraryPlaylistArtworkSize
+import com.ljyh.mei.constants.LikedPlaylistStarSize
+import com.ljyh.mei.source.api.PlaylistRef
 import com.ljyh.mei.source.api.ProviderIds
+import com.ljyh.mei.source.api.SourceException
+import com.ljyh.mei.source.api.SourcePlaylist
 import com.ljyh.mei.source.shared.OnlineAccountDetail as AccountDetail
 import com.ljyh.mei.data.model.melox.AccountConnectionType
 import com.ljyh.mei.source.shared.OnlineAccountPlaylist as AccountPlaylist
@@ -78,16 +83,20 @@ import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import io.github.neoruaa.glasmio.core.IosTypography
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import com.ljyh.mei.ui.component.AccountNameWithMembership
+import com.ljyh.mei.ui.component.CopyNamePopover
 import com.ljyh.mei.ui.component.MeiloXProgressIndicator
 import com.ljyh.mei.ui.component.home.HomeCoverImage
+import com.ljyh.mei.ui.component.home.LikedPlaylistArtwork
+import com.ljyh.mei.ui.component.item.framedMediaItems
+import com.ljyh.mei.utils.playlistCoverWithoutOverlays
 import com.ljyh.mei.ui.component.item.GroupedSongRow
+import com.ljyh.mei.ui.navigation.LibraryPage
 import com.ljyh.mei.ui.navigation.meiloxHeaderAction
 import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
 import com.ljyh.mei.ui.navigation.MeiloXPinnedPage
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
-import io.github.neoruaa.glasmio.glass.InteractiveHighlight
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.local.LocalPlayerConnection
@@ -124,7 +133,11 @@ data class AccountHomeState(
     val hasListeningSummary: Boolean = false,
     val hasPlaylists: Boolean = false,
     val destinations: Set<Screen> = emptySet(),
+    val likedPlaylist: SourcePlaylist? = null,
 )
+
+internal fun AccountPlaylist.matchesNeteaseLikedPlaylist(likedPlaylistRef: PlaylistRef?): Boolean =
+    providerId == ProviderIds.NETEASE && (likedPlaylistRef?.let { ref == it } ?: isLikedPlaylist)
 
 internal fun accountDestinations(
     providerId: String,
@@ -184,16 +197,28 @@ class AccountHomeViewModel @Inject constructor(
                     val listeningSummary = if (hasListeningSummary) async {
                         runCatching { repository.listeningStatsSummary() }.getOrNull()
                     } else null
+                    val likedPlaylistRequest = if (hasPlaylists && source.providerId == ProviderIds.NETEASE) async {
+                        try {
+                            source.likedPlaylist()
+                        } catch (_: SourceException) {
+                            null
+                        }
+                    } else null
+                    val accountPlaylists = playlists?.await().orEmpty()
+                    val likedPlaylist = likedPlaylistRequest?.await()
                     val account = AccountHomeState(
                         profile = profile,
                         detail = detail?.await(),
-                        playlists = playlists?.await().orEmpty(),
+                        playlists = likedPlaylist?.let { liked ->
+                            accountPlaylists.sortedBy { it.ref != liked.ref }
+                        } ?: accountPlaylists,
                         loading = false,
                         listeningSummary = _state.value.listeningSummary.takeIf { _state.value.profile?.id == profile.id },
                         summaryLoading = hasListeningSummary,
                         hasListeningSummary = hasListeningSummary,
                         hasPlaylists = hasPlaylists,
                         destinations = accountDestinations(source.providerId, source.featureRoutes, source.features),
+                        likedPlaylist = likedPlaylist,
                     )
                     ensureActive()
                     source.ensureCurrent()
@@ -249,6 +274,13 @@ fun AccountHomeScreen(viewModel: AccountHomeViewModel = hiltViewModel()) {
                                 addPath(type.name)
                             }
                         },
+                        onCreatedPlaylists = {
+                            Screen.LibraryCategory.navigate(navController) {
+                                addPath(LibraryPage.Playlists.name)
+                                addQuery("filter", "created")
+                                addQuery("providerId", android.net.Uri.encode(displayedProfile.providerId))
+                            }
+                        },
                         onRankings = {
                             Screen.AccountListeningRank.navigate(navController) {
                                 addPath(android.net.Uri.encode(displayedProfile.id))
@@ -258,29 +290,10 @@ fun AccountHomeScreen(viewModel: AccountHomeViewModel = hiltViewModel()) {
                     )
                 }
             }
-            val hasMusician = Screen.NeteaseMusician in state.destinations
-            val hasSecurity = Screen.AccountSecurity in state.destinations
-            if (hasMusician || hasSecurity) item {
-                GlasmioGroupedList(Modifier.padding(top = 10.dp)) {
-                    if (hasMusician) GlasmioListRow(
-                        title = stringResource(R.string.netease_musician),
-                        systemName = "mic",
-                        onClick = { Screen.NeteaseMusician.navigate(navController) { addQuery("providerId", displayedProfile.providerId) } },
-                    )
-                    if (hasSecurity) GlasmioListRow(
-                        title = stringResource(R.string.account_security),
-                        systemName = "shield",
-                        showTopSeparator = hasMusician,
-                        onClick = { Screen.AccountSecurity.navigate(navController) { addQuery("providerId", displayedProfile.providerId) } },
-                    )
-                }
-            }
             if (state.hasPlaylists) item {
-                Text(
+                GlasmioSectionTitle(
                     stringResource(R.string.account_playlists, state.playlists.size),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 18.dp, start = 4.dp),
+                    modifier = Modifier.padding(top = 10.dp),
                 )
             }
         }
@@ -311,19 +324,28 @@ fun AccountHomeScreen(viewModel: AccountHomeViewModel = hiltViewModel()) {
             }
         }
         if (state.playlists.isNotEmpty()) {
-            groupedLazyItems(
-                items = state.playlists,
+            framedMediaItems(
+                entries = state.playlists,
                 key = { "account-playlist-${it.id}" },
                 contentType = "account-playlist",
-                firstItemTopPadding = 10.dp,
             ) { playlist, index ->
+                val likedPlaylist = state.likedPlaylist
+                val isNeteaseLikedPlaylist = playlist.matchesNeteaseLikedPlaylist(likedPlaylist?.ref)
                 GlasmioListRow(
-                    title = playlist.name,
+                    title = if (isNeteaseLikedPlaylist) stringResource(R.string.library_liked_playlist_title) else playlist.name,
                     subtitle = stringResource(R.string.account_track_count, playlist.trackCount),
                     showTopSeparator = index > 0,
                     leading = {
-                        val artwork = Modifier.size(44.dp).clip(ContinuousRoundedRectangle(10.dp))
-                        if (playlist.isLikedPlaylist) HomeCoverImage(
+                        val artworkSize = 44.dp
+                        val artwork = Modifier.offset(x = (-4).dp)
+                            .size(artworkSize).clip(ContinuousRoundedRectangle(10.dp))
+                        if (isNeteaseLikedPlaylist) {
+                            val image = likedPlaylist?.artworkUrl ?: playlist.coverUrl?.let(::playlistCoverWithoutOverlays)
+                            LikedPlaylistArtwork(
+                                image, artwork,
+                                iconSize = artworkSize * (LikedPlaylistStarSize / LibraryPlaylistArtworkSize),
+                            )
+                        } else if (playlist.providerId != ProviderIds.NETEASE && playlist.isLikedPlaylist) HomeCoverImage(
                             model = playlist.coverUrl,
                             modifier = artwork,
                             placeholder = { iconModifier ->
@@ -351,6 +373,7 @@ private fun AccountHero(
     state: AccountHomeState,
     onListeningStats: () -> Unit,
     onConnections: (AccountConnectionType) -> Unit,
+    onCreatedPlaylists: () -> Unit,
     onRankings: () -> Unit,
 ) {
     GlasmioCard(Modifier.fillMaxWidth()) {
@@ -358,7 +381,7 @@ private fun AccountHero(
             Column(
                 Modifier.fillMaxWidth()
                     .padding(horizontal = 18.dp)
-                    .padding(top = 24.dp, bottom = 9.dp),
+                    .padding(top = 24.dp, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
@@ -383,36 +406,52 @@ private fun AccountHero(
                 profile.signature?.takeIf(String::isNotBlank)?.let {
                     Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, maxLines = 3)
                 }
-                state.detail?.let { detail ->
-                    val songs = detail.listenSongs?.let { NumberFormat.getIntegerInstance().format(it) }
-                    val text = when {
-                        detail.level != null -> stringResource(R.string.listening_account_level_summary, detail.level, songs ?: "—")
-                        songs != null -> stringResource(R.string.listening_stats_year_songs, songs)
-                        else -> null
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val metadataColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    state.detail?.let { detail ->
+                        val songs = detail.listenSongs?.let { NumberFormat.getIntegerInstance().format(it) }
+                        val level = detail.level
+                        if (level != null || songs != null) {
+                            val songCount = stringResource(R.string.listening_account_song_count, songs ?: "—")
+                            val levelStyle = IosTypography.body.toSpanStyle()
+                            val summary = buildAnnotatedString {
+                                if (level != null) {
+                                    withStyle(levelStyle) { append("Lv.$level · ") }
+                                }
+                                append(songCount)
+                            }
+                            Text(
+                                summary,
+                                style = IosTypography.subheadline,
+                                color = metadataColor,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
-                    if (text != null) Text(
-                        text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (state.hasListeningSummary) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SfIcon(SfSymbol.Clock, null, size = 14.dp, tint = metadataColor)
+                        Text(
+                            stringResource(R.string.listening_stats_total) + " " +
+                                (state.listeningSummary?.let { listeningDuration(it.totalSeconds / 60, it.totalSeconds > 0) }
+                                    ?: if (state.summaryLoading) "—" else stringResource(R.string.listening_stats_load_failed)),
+                            style = IosTypography.subheadline,
+                            color = metadataColor,
+                        )
+                    }
+                    CopyNamePopover(name = profile.id, actionLabel = R.string.name_copy_action) { gesture, _ ->
+                        Text(
+                            text = stringResource(R.string.account_user_id, profile.id),
+                            modifier = gesture,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = metadataColor,
+                        )
+                    }
                 }
-                if (state.hasListeningSummary) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SfIcon(SfSymbol.Clock, null, size = 14.dp, tint = LocalGlassColors.current.secondaryContent)
-                    Text(
-                        stringResource(R.string.listening_stats_total) + " " +
-                            (state.listeningSummary?.let { listeningDuration(it.totalSeconds / 60, it.totalSeconds > 0) }
-                                ?: if (state.summaryLoading) "—" else stringResource(R.string.listening_stats_load_failed)),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LocalGlassColors.current.secondaryContent,
-                    )
-                }
-                Text(
-                    stringResource(R.string.account_user_id, profile.id),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
-            Row(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp)) {
                 AccountMetric(
                     profile.follows,
                     stringResource(R.string.account_follows),
@@ -429,6 +468,7 @@ private fun AccountHero(
                     profile.playlistCount ?: state.playlists.size.takeIf { state.hasPlaylists },
                     stringResource(R.string.account_playlist_metric),
                     Modifier.weight(1f),
+                    onClick = onCreatedPlaylists,
                 )
             }
             if (Screen.ListeningStats in state.destinations) GlasmioListRow(
@@ -448,21 +488,12 @@ private fun AccountHero(
 @Composable
 private fun AccountMetric(value: Int?, label: String, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
     val colors = LocalGlassColors.current
-    val scope = rememberCoroutineScope()
-    val highlight = remember(scope) { InteractiveHighlight(scope) }
-    val shape = ContinuousRoundedRectangle(24.dp)
     Column(
         modifier
-            .heightIn(min = 76.dp)
-            .clip(shape)
-            .background(Color.Black.copy(alpha = 0.15f * highlight.pressProgress), shape)
+            .heightIn(min = 72.dp)
+            .clip(ContinuousRoundedRectangle(24.dp))
             .then(
-                if (onClick != null) Modifier.clickable(
-                    interactionSource = null,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onClick,
-                ).then(highlight.gestureModifier) else Modifier,
+                if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier,
             )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

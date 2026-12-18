@@ -67,6 +67,7 @@ internal data class IosSheetLayout(
         naturalOffset: Float,
         lowestDetentTop: Float,
         fullHeightDetentAvailable: Boolean = true,
+        settlingToMedium: Boolean = false,
     ): IosSheetFrame {
         require(naturalOffset.isFinite() && lowestDetentTop.isFinite()) { "Sheet offsets must be finite." }
         require(lowestDetentTop >= fullTop && lowestDetentTop < containerHeight) {
@@ -84,9 +85,12 @@ internal data class IosSheetLayout(
             if (capsular > 0f) 28f * density else 8f * density * (1f - expansion)
         } else 0f
         val scale = max(0.01f, (naturalWidth - inset * 2f) / naturalWidth)
+        // A descending spring can pass the medium detent briefly. Keep the bottom inset
+        // fixed while the viewport shrinks, preserving the actual detent for material sizing.
+        val bottomLimit = if (settlingToMedium) containerHeight else lowestDetentTop
         val boundsTop = if (placement == IosSheetPlacement.Floating) {
-            naturalOffset.coerceIn(fullTop, lowestDetentTop)
-        } else min(naturalOffset, lowestDetentTop)
+            naturalOffset.coerceIn(fullTop, bottomLimit)
+        } else min(naturalOffset, bottomLimit)
         val naturalHeight = containerHeight - boundsTop
         val translation = naturalOffset - boundsTop
         val visibleHeight = naturalHeight * scale
@@ -136,7 +140,9 @@ internal data class IosSheetLayout(
                 else -> width
             }
             val floatingSafeBottom = if (hasMultipleDetents) safeBottom else max(safeTop, safeBottom)
-            val availableBottom = (height - if (floating) max(floatingSafeBottom, keyboardBottom) else keyboardBottom)
+            // An expandable sheet keeps its platter anchored while its content avoids the IME.
+            val bottomObstruction = if (hasMultipleDetents && !compactHeight) 0f else keyboardBottom
+            val availableBottom = (height - if (floating) max(floatingSafeBottom, bottomObstruction) else bottomObstruction)
                 .coerceAtLeast(1f)
             val floatingTop = (if (hasMultipleDetents) safeTop else max(safeTop, safeBottom)) + 44f * density
             val minimumTop = floatingTop.coerceAtMost(availableBottom - 1f)

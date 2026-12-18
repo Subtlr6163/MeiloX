@@ -26,8 +26,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -37,7 +35,6 @@ import com.ljyh.mei.AppContext
 import com.ljyh.mei.R
 import com.ljyh.mei.mcp.McpStatus
 import com.ljyh.mei.mcp.canAccessMcpLan
-import com.ljyh.mei.ui.component.MeiloXSwitch
 import com.ljyh.mei.ui.local.LocalNavController
 import com.ljyh.mei.ui.local.LocalPlayerAwareWindowInsets
 import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
@@ -47,6 +44,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioAlertButtonSpec
 import io.github.neoruaa.glasmio.ui.GlasmioAlertDialog
 import io.github.neoruaa.glasmio.ui.GlasmioAlertFieldGroup
 import io.github.neoruaa.glasmio.ui.GlasmioAlertTextField
+import io.github.neoruaa.glasmio.ui.GlasmioGroupedTableFooter
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
 import kotlinx.coroutines.launch
 
@@ -107,14 +105,7 @@ internal fun LocalMcpSettings() {
                     } else service.update { it.copy(allowLan = allow) }
                 }
             }
-            if (settings.allowLan) {
-                Text(
-                    stringResource(R.string.mcp_lan_description),
-                    modifier = Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalGlassColors.current.secondaryContent,
-                )
-            }
+            if (settings.allowLan) GlasmioGroupedTableFooter(stringResource(R.string.mcp_lan_description))
         }
         item {
             SettingsGroup(stringResource(R.string.mcp_authentication)) {
@@ -206,10 +197,11 @@ private fun McpStatusBadge(status: McpStatus) {
 
 @Composable
 private fun McpToggle(title: Int, checked: Boolean, setChecked: (Boolean) -> Unit) {
-    val label = stringResource(title)
-    GlasmioListRow(
-        title = label,
-        trailing = { MeiloXSwitch(checked, setChecked, Modifier.semantics { contentDescription = label }) },
+    SettingsToggleRow(
+        title = stringResource(title),
+        symbol = null,
+        checked = checked,
+        onCheckedChange = setChecked,
     )
 }
 

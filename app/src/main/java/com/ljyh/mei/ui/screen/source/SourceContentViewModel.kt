@@ -137,6 +137,7 @@ class SourceContentViewModel internal constructor(
     private var consumedRefreshVersion = 0L
     private val mutableState = MutableStateFlow(SourceContentState(loading = true))
     val state = mutableState.asStateFlow()
+    internal val trackFavorites get() = router.trackFavorites
     private val mutableBusy = MutableStateFlow(false)
     val busy = mutableBusy.asStateFlow()
     private val mutableMessage = MutableStateFlow<SourceErrorCode?>(null)
@@ -205,6 +206,8 @@ class SourceContentViewModel internal constructor(
                         val cached = if (home && !refreshing && owner != null && provider != null)
                             homeCache?.read(owner, provider, cacheGuard) else null
                         if (cached != null) {
+                            if (homeCache?.isOffline() != true) loadFeedFavorites(cached.sections)
+                            cacheGuard()
                             mutableState.value = state.value.copy(sections = cached.sections, categories = cached.categories, loading = false,
                                 hasMore = false, nextCursor = null, error = null, cachedSnapshot = false, hasSnapshotContent = true)
                             return@account
@@ -440,10 +443,18 @@ class SourceContentViewModel internal constructor(
                     is PlaylistRef -> {
                         val refreshedTracks = if (page.refresh && !append) router.playlistTracks(ref, page) else null
                         val info = if (append) (previous.detail as? SourceItem.PlaylistItem)?.playlist ?: router.playlist(ref) else router.playlist(ref)
+                        val likedPlaylist = if (!append && ref.providerId == ProviderIds.NETEASE) {
+                            try {
+                                router.likedPlaylist(boundProvider, previous.accountRevision)?.takeIf { it.ref == ref }
+                            } catch (error: SourceException) {
+                                timber.log.Timber.tag("SourceContent").w(error, "Liked playlist identity unavailable")
+                                previous.likedPlaylist?.takeIf { it.ref == ref }
+                            }
+                        } else previous.likedPlaylist
                         currentCoroutineContext().ensureActive()
                         if (token != generation || !sameOwner(boundProvider, previous)) return
                         if (!append) mutableState.value = state.value.copy(title = info.title, artworkUrl = info.artworkUrl,
-                            description = info.description, detail = SourceItem.PlaylistItem(info))
+                            description = info.description, detail = SourceItem.PlaylistItem(info), likedPlaylist = likedPlaylist)
                         val cachedTracks = if (!append && !page.refresh && searchIndexDao != null &&
                             boundProvider is CatalogIndexCapability) {
                             val snapshot = detailSnapshot(ref, state.value)
@@ -458,7 +469,7 @@ class SourceContentViewModel internal constructor(
                         incomingRefs = tracks.items.map { it.ref }
                         previous.copy(title = info.title, artworkUrl = info.artworkUrl, description = info.description,
                             detail = SourceItem.PlaylistItem(info), items = mergeTrackItems(previous.items, tracks.items, append),
-                            hasMore = tracks.hasMore, nextCursor = tracks.nextCursor)
+                            hasMore = tracks.hasMore, nextCursor = tracks.nextCursor, likedPlaylist = likedPlaylist)
                     }
                     is AlbumRef -> {
                         val refreshedTracks = if (page.refresh && !append) router.albumTracks(ref, page) else null
@@ -534,6 +545,12 @@ class SourceContentViewModel internal constructor(
                 }
                 result
             } else validateSourceContentPage(result, page, incomingRefs, received, append, seenPages, seenCursors)
+            when (requested) {
+                is SourceContentRequest.Feed -> if (requested.kind != FeedKind.DISCOVER) loadFeedFavorites(progressed.sections)
+                is SourceContentRequest.Detail -> trackFavorites.load(progressed.items.mapNotNull { it.ref as? TrackRef })
+                else -> Unit
+            }
+            if (!ownsActivePage()) return
             if (incomingRefs.isNotEmpty()) seenPages += incomingRefs
             result.nextCursor?.let(seenCursors::add)
             val latest = state.value
@@ -589,6 +606,12 @@ class SourceContentViewModel internal constructor(
                 account = state.value.account.takeUnless { authFailure },
                 hasMore = state.value.hasMore && code != SourceErrorCode.INVALID_RESPONSE)
         }
+    }
+
+    private suspend fun loadFeedFavorites(sections: List<SourceFeedSection>) {
+        val tracks = sections.asSequence().filter { it.layout == SourceFeedLayout.TRACKS }
+            .flatMap { it.items.asSequence() }.mapNotNull { it.ref as? TrackRef }.toSet()
+        if (tracks.isNotEmpty()) trackFavorites.load(tracks)
     }
 
     private fun loadArtistLogo(
@@ -810,12 +833,12 @@ class SourceContentViewModel internal constructor(
     fun pagedQueue(value: SourceContentRequest, initialTracks: List<Track>, startIndex: Int, title: String?): Queue? {
         val current = state.value
         val tracks = current.items.filterIsInstance<SourceItem.TrackItem>().map { it.track }
-        if (tracks.isEmpty() || startIndex !in tracks.indices || initialTracks.size != tracks.size ||
-            tracks.indices.any { initialTracks[it].ref != tracks[it].ref } ||
+        if (startIndex !in initialTracks.indices || !tracks.hasTrackPrefix(initialTracks) ||
             provider(current.providerId) !== displayedProvider || provider(current.providerId)?.version != current.providerVersion) return null
         val total = when (val detail = current.detail) {
             is SourceItem.PlaylistItem -> detail.playlist.trackCount
             is SourceItem.AlbumItem -> detail.album.trackCount
+            is SourceItem.ArtistItem -> detail.artist.trackCount
             else -> null
         }?.takeIf { it >= tracks.size && (!current.hasMore || it > tracks.size) }
         return when (value) {
@@ -828,6 +851,58 @@ class SourceContentViewModel internal constructor(
                 router, current.providerId, value.collection, title, tracks, startIndex, current.hasMore,
                 current.nextCursor, current.nextOffset, account = current.account, initialAccountRevision = current.accountRevision)
             else -> null
+        }
+    }
+
+    internal fun filteredDetailQueue(ref: ContentRef, query: String, tracks: List<Track>, index: Int, complete: Boolean): Queue? {
+        val current = state.value
+        if (index !in tracks.indices || current.detail?.ref != ref || provider(ref.providerId) !== displayedProvider) return null
+        val token = generation
+        var results: List<Track>? = null
+        return SourceContentQueue.forPages(router, "source-search:${ref.providerId}:${ref.contentId}", current.title,
+            tracks, index, !complete, accountRevision = current.accountRevision) { page ->
+            val matches = results ?: withContext(Dispatchers.Main.immediate) {
+                if (token != generation) throw CancellationException("Search changed")
+                detailTracks(ref, pageSize = MAX_PAGE_SIZE)
+            }.let { snapshot ->
+                sourceDetailMatches(snapshot.tracks, query).map { it.value }
+            }.also { all ->
+                if (!all.hasTrackPrefix(tracks)) throw CancellationException("Search changed")
+                results = all
+            }
+            val end = minOf(matches.size, page.offset + page.limit)
+            SourcePage(matches.subList(page.offset, end), end < matches.size, end.toString())
+        }
+    }
+
+    internal fun filteredLibraryQueue(initialTracks: List<Track>, index: Int, title: String, query: String): Queue? {
+        val current = state.value
+        val collection = (displayedRequest as? SourceContentRequest.Library)?.collection ?: return null
+        if (index !in initialTracks.indices || collection.type != ContentType.TRACK ||
+            provider(current.providerId) !== displayedProvider || displayedProvider?.version != current.providerVersion) return null
+        val tracks = current.items.mapNotNull { (it as? SourceItem.TrackItem)?.track?.takeIf { track -> track.matchesLibraryQuery(query) } }
+        if (!tracks.hasTrackPrefix(initialTracks)) return null
+        val id = "source-library-search:${current.providerId}:${collection.name}"
+        if (!current.hasMore) return sourceLibrarySearchQueue(id, title, tracks, index)
+        val source = current.providerId
+        val catalog = router
+        val seen = current.items.mapTo(mutableSetOf()) { it.ref }
+        var offset = current.nextOffset
+        var cursor = current.nextCursor
+        val cursors = mutableSetOf(current.nextCursor)
+        return SourceContentQueue.forPages(catalog, id, title, tracks, index, true,
+            accountRevision = current.accountRevision) { request ->
+            var more: Boolean
+            val matches = mutableListOf<Track>()
+            do {
+                val page = catalog.library(source, collection, PageRequest(offset, request.limit, cursor))
+                offset += page.items.size
+                cursor = page.nextCursor
+                val added = page.items.filterIsInstance<SourceItem.TrackItem>().filter { seen.add(it.ref) }
+                more = page.hasMore && added.isNotEmpty() && (cursor == null || cursors.add(cursor))
+                added.map { it.track }.filterTo(matches) { it.matchesLibraryQuery(query) }
+            } while (more && matches.isEmpty())
+            SourcePage(matches, more, offset.toString())
         }
     }
 
@@ -945,8 +1020,9 @@ class SourceContentViewModel internal constructor(
             }
             val reloadDetail = reload || displayed.error != null
             val snapshot = detailSnapshot(ref, displayed)
+            val limit = pageSize.coerceIn(1, MAX_PAGE_SIZE)
             val refreshedPage = if (reload && ref is PlaylistRef)
-                router.playlistTracks(ref, PageRequest(limit = pageSize.coerceIn(1, MAX_PAGE_SIZE), refresh = true)) else null
+                router.playlistTracks(ref, PageRequest(limit = limit, refresh = true)) else null
             val detail = if (reloadDetail) when (ref) {
                 is PlaylistRef -> SourceItem.PlaylistItem(router.playlist(ref))
                 is AlbumRef -> SourceItem.AlbumItem(router.album(ref))
@@ -1000,10 +1076,15 @@ class SourceContentViewModel internal constructor(
             if (canonicalIds != null && prefix.map(Track::ref) != canonicalIds.take(prefix.size)) {
                 throw SourceException(SourceErrorCode.INVALID_RESPONSE)
             }
-            publishProgress(prefix, nextPage = PageRequest(displayed.nextOffset, pageSize.coerceIn(1, MAX_PAGE_SIZE), displayed.nextCursor))
+            val nextPage = if (!reloadDetail && prefix.size == initialTracks.size) {
+                PageRequest(displayed.nextOffset, limit, displayed.nextCursor)
+            } else {
+                PageRequest(prefix.size, limit, refreshedPage?.nextCursor)
+            }
+            publishProgress(prefix, nextPage = nextPage)
             val tracks = if (canHydrateIds && canonicalIds != null) {
                 val loaded = prefix.toMutableList()
-                canonicalIds.drop(prefix.size).chunked(pageSize.coerceIn(1, MAX_PAGE_SIZE)).chunked(3).forEach { batches ->
+                canonicalIds.drop(prefix.size).chunked(limit).chunked(3).forEach { batches ->
                     coroutineScope {
                         val pending = batches.map { refs -> async {
                             try {
@@ -1026,9 +1107,8 @@ class SourceContentViewModel internal constructor(
                 ?: throw SourceException(SourceErrorCode.INVALID_RESPONSE)) else {
                 val queue = SourceContentQueue(router, ref, displayed.title, initialTracks,
                     hasMore = refreshedPage?.hasMore ?: (reloadDetail || displayed.hasMore),
-                    nextCursor = refreshedPage?.nextCursor ?: if (reloadDetail) null else displayed.nextCursor,
-                    nextOffset = refreshedPage?.items?.size ?: if (reloadDetail) 0 else displayed.nextOffset,
-                    pageSize = pageSize.coerceIn(1, MAX_PAGE_SIZE), knownTotalCount = total, account = base.account,
+                    nextCursor = nextPage.cursor, nextOffset = nextPage.offset,
+                    pageSize = limit, knownTotalCount = total, account = base.account,
                     initialAccountRevision = displayed.accountRevision, mediaItemFactory = { null })
                 try {
                     while (queue.hasNextPage()) {
@@ -1199,7 +1279,7 @@ class SourceContentViewModel internal constructor(
 
     fun setLiked(track: TrackRef, liked: Boolean, expectedProvider: MusicProvider? = null, expectedAccountRevision: String? = null) =
         mutate(track.providerId, expectedProvider = expectedProvider, expectedAccountRevision = expectedAccountRevision, refreshPage = false) { owner, revision ->
-            router.setLiked(track, liked, revision, owner)
+            router.setLiked(track, liked, revision, owner, optimistic = true)
         }
     fun setSaved(ref: ContentRef, saved: Boolean) = mutate(ref.providerId, refreshPage = false) { owner, revision -> router.setSaved(ref, saved, revision, owner) }
     suspend fun liked(
@@ -1242,7 +1322,7 @@ class SourceContentViewModel internal constructor(
                 item is SourceItem.PlaylistItem && item.ref == ref && PlaylistEditAction.ADD_TRACKS in item.playlist.editableActions
             }) return
         mutate(ref.providerId, { _: Unit -> onAdded() }, provider, current.accountRevision) { owner, revision ->
-            if (likedPlaylist) router.setLiked(track, true, revision, owner)
+            if (likedPlaylist) router.setLiked(track, true, revision, owner, optimistic = true)
             else router.addTracks(ref, listOf(track), revision, owner)
         }
     }
@@ -1351,6 +1431,9 @@ class SourceContentViewModel internal constructor(
 }
 
 internal fun Throwable.sourceCode(): SourceErrorCode = (this as? SourceException)?.code ?: SourceErrorCode.NETWORK
+
+internal fun List<Track>.hasTrackPrefix(visible: List<Track>): Boolean =
+    size >= visible.size && visible.indices.all { this[it].ref == visible[it].ref }
 
 /** Repeated recordings remain valid when a cursor or a finite declared total advances the page. */
 internal fun validateSourceContentPage(

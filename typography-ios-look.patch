@@ -79,7 +79,7 @@
  
 --- a/THIRD_PARTY_NOTICES
 +++ b/THIRD_PARTY_NOTICES
-@@ -194,6 +194,12 @@
+@@ -195,6 +195,12 @@
  and public distribution of builds requires a fresh review of Apple's font
  license terms. Apple retains all rights in SF Pro.
  
@@ -94,8 +94,8 @@
  The source sign-in screen encodes QR codes locally with Project Nayuki's
 --- a/app/src/main/java/com/ljyh/mei/constants/PreferenceKeys.kt
 +++ b/app/src/main/java/com/ljyh/mei/constants/PreferenceKeys.kt
-@@ -51,9 +51,12 @@
- val DynamicThemeKey = booleanPreferencesKey("dynamicTheme")
+@@ -42,9 +42,12 @@
+ val ThemeColorModeKey = stringPreferencesKey("themeColorMode")
  const val DefaultAccentColorArgb = 0xFFFF3B30L
  val AccentColorKey = longPreferencesKey("accentColor")
 -const val DefaultInterfaceLetterSpacing = 0.4f
@@ -109,51 +109,49 @@
  val PlayerActionKey = stringPreferencesKey("playerBottomAction")
  
  val NormalLyricTextSizeKey = stringPreferencesKey("lyricTextSize")
---- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/LiquidLyricsViews.kt
-+++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/LiquidLyricsViews.kt
-@@ -1,5 +1,6 @@
- package com.ljyh.mei.ui.component.player.component
- 
-+import com.ljyh.mei.ui.theme.SfProDisplay
- import androidx.compose.animation.core.animateFloatAsState
- import androidx.compose.foundation.Canvas
- import androidx.compose.foundation.background
-@@ -164,7 +165,7 @@
-                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold, fontSize = mainLyricSize),
-                     )
-                 } else {
--                    Text(line.content(), fontWeight = FontWeight.Bold, fontSize = mainLyricSize, lineHeight = 31.sp)
-+                    Text(line.content(), fontWeight = FontWeight.Bold, fontSize = mainLyricSize, lineHeight = 31.sp, fontFamily = SfProDisplay)
-                 }
-                 if (showRomanization) line.phonetic()?.takeIf(String::isNotBlank)?.let {
-                     Text(it, color = Color.White.copy(alpha = 0.72f), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp)
-@@ -208,7 +209,7 @@
-                 ),
-                 verticalArrangement = Arrangement.spacedBy(10.dp),
-             ) {
--                Text(line.content(), color = Color(0xFF8BFFB0), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black)
-+                Text(line.content(), color = Color(0xFF8BFFB0), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black, fontFamily = SfProDisplay)
-                 if (showRomanization) line.phonetic()?.let { Text(it.uppercase(), color = Color(0xFFFFB1D6), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp) }
-                 if (showTranslation) line.translation()?.let { Text(it, color = Color.White.copy(.7f), fontSize = 15.sp) }
-             }
-@@ -253,7 +254,7 @@
-                 shape = ContinuousRoundedRectangle(30.dp),
-             ) {
-                 Column(Modifier.padding(horizontal = 22.dp, vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
--                    Text(it.content(), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black)
-+                    Text(it.content(), fontSize = mainLyricSize, lineHeight = 39.sp, fontWeight = FontWeight.Black, fontFamily = SfProDisplay)
-                     if (showRomanization) it.phonetic()?.let { text -> Text(text, color = Color(0xFFFFD4E2), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp) }
-                     if (showTranslation) it.translation()?.let { text -> Text(text, color = Color.White.copy(.72f), fontSize = 15.sp) }
-                 }
-@@ -310,7 +311,7 @@
-                 horizontalAlignment = Alignment.CenterHorizontally,
-                 verticalArrangement = Arrangement.spacedBy(8.dp),
-             ) {
--                Text(it.content(), textAlign = TextAlign.Center, fontSize = mainLyricSize, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
-+                Text(it.content(), textAlign = TextAlign.Center, fontSize = mainLyricSize, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = Color.White, fontFamily = SfProDisplay)
-                 if (showRomanization) it.phonetic()?.let { text -> Text(text, color = Color(0xFF87E8FF), fontSize = (mainLyricSize.value * 0.5f).coerceAtLeast(12f).sp, textAlign = TextAlign.Center) }
-                 if (showTranslation) it.translation()?.let { text -> Text(text, color = Color.White.copy(.68f), fontSize = 15.sp, textAlign = TextAlign.Center) }
-             }
+--- a/app/src/main/java/com/ljyh/mei/ui/component/player/MiniPlayer.kt
++++ b/app/src/main/java/com/ljyh/mei/ui/component/player/MiniPlayer.kt
+@@ -451,12 +451,19 @@
+         MiniPlayerTitles(
+             metadata = mediaMetadata,
+             restoring = restoring,
+-            titleStyle = LocalTextStyle.current.copy(
++            // iOS mini player: title is Subheadline emphasized (15 pt semibold, -0.23 tracking),
++            // the artist line is Footnote (13 pt) in the secondary label colour.
++            titleStyle = MaterialTheme.typography.titleSmall.copy(
++                fontSize = 15.sp,
++                lineHeight = 20.sp,
++                fontWeight = FontWeight.SemiBold,
++                letterSpacing = (-0.23).sp,
++            ),
++            artistStyle = MaterialTheme.typography.bodySmall.copy(
+                 fontSize = 13.sp,
+-                letterSpacing = 0.sp,
+-                fontWeight = FontWeight.SemiBold,
++                lineHeight = 18.sp,
++                letterSpacing = (-0.08).sp,
+             ),
+-            artistStyle = LocalTextStyle.current.copy(fontSize = 11.sp),
+             marqueeEnabled = marqueeEnabled,
+             color = MaterialTheme.colorScheme.onSurface,
+             modifier = Modifier.weight(1f).padding(start = 4.dp, end = 6.dp),
+@@ -527,6 +534,7 @@
+     color: Color,
+     modifier: Modifier = Modifier,
+     lineSpacing: Dp = (-1).dp,
++    artistColor: Color = color.copy(alpha = 0.62f),
+ ) {
+     val connection = LocalPlayerConnection.current
+     AnimatedContent(
+@@ -548,7 +556,7 @@
+                     val artists = visibleTrack.artists.joinToString { it.name }
+                     if (artists.isNotBlank()) {
+                         AppleMusicMarqueeText(
+-                            text = artists, style = artistStyle, color = color,
++                            text = artists, style = artistStyle, color = artistColor,
+                             edgeWidth = if (allowMarquee) 8.dp else 0.dp,
+                             enabled = marqueeEnabled && allowMarquee,
+                         )
 --- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/LyricScreen.kt
 +++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/LyricScreen.kt
 @@ -100,6 +100,7 @@
@@ -207,7 +205,27 @@
      blendMode: BlendMode = BlendMode.Plus,
 --- a/app/src/main/java/com/ljyh/mei/ui/component/player/component/applemusic/AppleMusicPlayer.kt
 +++ b/app/src/main/java/com/ljyh/mei/ui/component/player/component/applemusic/AppleMusicPlayer.kt
-@@ -643,12 +643,10 @@
+@@ -536,12 +536,13 @@
+                                                                 enabled = active && inlineHeaderVisible,
+                                                                 marqueeEdgeWidth = AppleMusicDimensions.headerMarqueeEdgeWidth,
+                                                                 marqueeEnabled = active && inlineHeaderVisible,
+-                                                                titleStyle = MaterialTheme.typography.titleMedium.copy(
+-                                                                    fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold,
+-                                                                ),
+-                                                                subTitleStyle = MaterialTheme.typography.bodyMedium.copy(
+-                                                                    fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Normal,
+-                                                                ),
++                                                                    // 18 pt bold (SF Pro Text cut): the iOS lyrics/queue header, one step down from Title 2.
++                                                                    titleStyle = MaterialTheme.typography.titleMedium.copy(
++                                                                        fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold,
++                                                                    ),
++                                                                    subTitleStyle = MaterialTheme.typography.bodyMedium.copy(
++                                                                        fontSize = 15.sp, lineHeight = 19.sp,
++                                                                    ),
+                                                                 needShadow = false,
+                                                                 onTextSizeChanged = { queueHeaderTextHeightPx = it.height },
+                                                                 onTextPositioned = { if (inlineHeaderVisible) headerTextCoordinates = it },
+@@ -613,12 +614,10 @@
                  // Metadata endpoints remain resident while the queue owns its interactive row.
                  mediaMetadata?.let { metadata ->
                      if (showAlbumInfo) {
@@ -224,6 +242,26 @@
                          // Anchor the row independently of fallback-font text height, like the lyric header.
                          val albumInfoHeight = with(density) {
                              maxOf(
+@@ -701,12 +700,13 @@
+                             enabled = sheetExpanded && showDetail && headerInteractive && !showQueue,
+                             marqueeEdgeWidth = AppleMusicDimensions.headerMarqueeEdgeWidth,
+                             marqueeEnabled = sheetExpanded && headerInfoVisible,
+-                            titleStyle = MaterialTheme.typography.titleMedium.copy(
+-                                fontSize = 16.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold,
+-                            ),
+-                            subTitleStyle = MaterialTheme.typography.bodyMedium.copy(
+-                                fontSize = 15.sp, lineHeight = 19.sp, fontWeight = FontWeight.Normal,
+-                            ),
++                                // 18 pt bold (SF Pro Text cut): the iOS lyrics/queue header, one step down from Title 2.
++                                titleStyle = MaterialTheme.typography.titleMedium.copy(
++                                    fontSize = 18.sp, lineHeight = 22.sp, fontWeight = FontWeight.Bold,
++                                ),
++                                subTitleStyle = MaterialTheme.typography.bodyMedium.copy(
++                                    fontSize = 15.sp, lineHeight = 19.sp,
++                                ),
+                             needShadow = false,
+                             onTextSizeChanged = { headerTextSize = it },
+                             onTextPositioned = { if (!inlineHeaderVisible) headerTextCoordinates = it },
 --- a/app/src/main/java/com/ljyh/mei/ui/screen/account/ListeningStatsScreen.kt
 +++ b/app/src/main/java/com/ljyh/mei/ui/screen/account/ListeningStatsScreen.kt
 @@ -1,5 +1,6 @@
@@ -268,8 +306,8 @@
 +import com.ljyh.mei.ui.theme.withIosOpticalSize
  import com.ljyh.mei.ui.component.MeiloXProgressIndicator
  import com.ljyh.mei.ui.component.home.homeArtworkBorder
- import androidx.compose.foundation.background
-@@ -113,7 +114,7 @@
+ import com.ljyh.mei.ui.component.home.LikedPlaylistArtwork
+@@ -117,7 +118,7 @@
      val canScrollActions = horizontal || allowActionScroll
      val preferredPlayWidth = if (horizontal) 180.dp else 148.dp
      val playLabel = stringResource(R.string.pip_play)
@@ -280,7 +318,7 @@
      val playIconSpacing = 6.dp
 --- a/app/src/main/java/com/ljyh/mei/ui/screen/setting/AppearanceSettings.kt
 +++ b/app/src/main/java/com/ljyh/mei/ui/screen/setting/AppearanceSettings.kt
-@@ -390,7 +390,9 @@
+@@ -343,7 +343,9 @@
      var draftSpacing by remember { mutableStateOf<Float?>(null) }
      val displayedSpacing = draftSpacing ?: spacing
      val title = stringResource(R.string.appearance_letter_spacing)
@@ -289,8 +327,8 @@
 +    val valueLabel = if (displayedSpacing == 0f) stringResource(R.string.appearance_letter_spacing_ios)
 +        else stringResource(R.string.appearance_letter_spacing_value, displayedSpacing)
  
-     SettingsCard(Modifier.fillMaxWidth()) {
-         Column(Modifier.fillMaxWidth().padding(14.dp)) {
+     SettingsSliderRow(title = title, symbol = "textformat.size", valueLabel = valueLabel) {
+         GlasmioSlider(
 --- a/app/src/main/java/com/ljyh/mei/ui/screen/source/SourceBrowseScreen.kt
 +++ b/app/src/main/java/com/ljyh/mei/ui/screen/source/SourceBrowseScreen.kt
 @@ -1,5 +1,6 @@
@@ -320,7 +358,7 @@
  import androidx.compose.ui.unit.sp
  import com.kyant.capsule.ContinuousRoundedRectangle
  import com.ljyh.mei.constants.DefaultInterfaceLetterSpacing
-@@ -41,7 +43,9 @@
+@@ -42,7 +44,9 @@
  /** Raw custom or dynamic accent; null selects the current mode's default accent. */
  val LocalAccentSeedColor = staticCompositionLocalOf<Color?> { null }
  private val LocalDynamicAccent = staticCompositionLocalOf { false }
@@ -331,7 +369,7 @@
  
  private val AppShapes = GlasmioShapes(
      extraSmall = ContinuousRoundedRectangle(2.dp),
-@@ -65,10 +69,16 @@
+@@ -66,10 +70,16 @@
      dynamicAccent: Boolean = LocalDynamicAccent.current,
      content: @Composable () -> Unit,
  ) {

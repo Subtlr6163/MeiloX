@@ -71,9 +71,6 @@ import com.ljyh.mei.data.model.mediaId
 import com.ljyh.mei.data.model.toSourceTrack
 import com.ljyh.mei.source.shared.OnlinePodcast as Podcast
 import com.ljyh.mei.source.shared.VOICE_COLLECTION_KIND
-import com.ljyh.mei.data.model.toMediaItem
-import com.ljyh.mei.data.model.toMediaMetadata
-import com.ljyh.mei.playback.queue.ListQueue
 import com.ljyh.mei.ui.component.globalProfileHeaderAction
 import com.ljyh.mei.ui.component.item.Track
 import io.github.neoruaa.glasmio.ui.GlasmioButton
@@ -81,7 +78,9 @@ import io.github.neoruaa.glasmio.ui.GlasmioSegmentedControl
 import com.ljyh.mei.ui.navigation.MeiloXPinnedListPage
 import com.ljyh.mei.ui.navigation.MeiNavigator
 import io.github.neoruaa.glasmio.ui.GlasmioListRow
+import io.github.neoruaa.glasmio.ui.GlasmioListRowText
 import io.github.neoruaa.glasmio.core.IosTypography
+import io.github.neoruaa.glasmio.core.IosCardGroupSpacing
 import io.github.neoruaa.glasmio.core.LocalGlassColors
 import io.github.neoruaa.glasmio.icons.SfIcon
 import io.github.neoruaa.glasmio.icons.SfSymbol
@@ -91,7 +90,8 @@ import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import com.ljyh.mei.ui.local.LocalPlayerConnection
 import com.ljyh.mei.ui.screen.Screen
-import com.ljyh.mei.ui.screen.main.library.component.groupedLazyItems
+import com.ljyh.mei.ui.component.item.FramedMediaArtwork
+import com.ljyh.mei.ui.component.item.framedMediaItems
 import com.ljyh.mei.ui.screen.playlist.component.PlaylistHeader
 import com.ljyh.mei.ui.screen.playlist.component.PlaylistShimmer
 import com.ljyh.mei.ui.screen.playlist.component.PlaylistSurface
@@ -127,16 +127,10 @@ fun PodcastScreen(
     val bottomPadding = insets.asPaddingValues().calculateBottomPadding()
     val isVisitor = !state.isSignedIn
     val listState = rememberLazyListState()
-    val personalLoading = state.isSubscriptionsLoading || state.isCreatedPodcastsLoading
-    var pullRefreshing by remember { mutableStateOf(false) }
-    LaunchedEffect(personalLoading) {
-        if (!personalLoading) pullRefreshing = false
-    }
-    val colors = LocalGlassColors.current
-    val pageBackground = if (state.selectedTab == PodcastTab.Subscriptions || colors.isDark) {
-        colors.groupedBackground
-    } else {
-        Color.White
+    var refreshingTab by remember { mutableStateOf<PodcastTab?>(null) }
+    val refreshLoading = refreshingTab?.let(state::isLoadingTab) == true
+    LaunchedEffect(refreshLoading) {
+        if (!refreshLoading) refreshingTab = null
     }
 
     LaunchedEffect(state.selectedTab, isVisitor) {
@@ -154,30 +148,28 @@ fun PodcastScreen(
         verticalArrangement = Arrangement.spacedBy(0.dp),
         onNavigateBack = if (isNavigationTab) null else ({ navController.navigateUp() }),
         actions = { listOfNotNull(if (isNavigationTab) globalProfileHeaderAction() else null) },
-        backgroundColor = pageBackground,
-        isRefreshing = pullRefreshing && personalLoading,
-        onRefresh = if (state.selectedTab == PodcastTab.Subscriptions && !isVisitor) ({
-            if (!personalLoading) {
+        isRefreshing = refreshingTab == state.selectedTab && refreshLoading,
+        onRefresh = if (!isVisitor) ({
+            val current = viewModel.state.value
+            val tab = current.selectedTab
+            if (!current.isLoadingTab(tab)) {
                 viewModel.refresh()
-                val refreshed = viewModel.state.value
-                pullRefreshing = refreshed.isSubscriptionsLoading || refreshed.isCreatedPodcastsLoading
+                if (viewModel.state.value.isLoadingTab(tab)) refreshingTab = tab
             }
         }) else null,
     ) {
         item(key = "podcast-tabs") {
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 22.dp)) {
-                GlasmioSegmentedControl(
-                    items = listOf(
-                        PodcastTab.Discover to stringResource(R.string.podcast_discover),
-                        PodcastTab.Subscriptions to stringResource(
-                            if (state.supportsCreatedPodcasts) R.string.podcast_my_podcasts else R.string.podcast_my_subscriptions,
-                        ),
+            GlasmioSegmentedControl(
+                items = listOf(
+                    PodcastTab.Discover to stringResource(R.string.podcast_discover),
+                    PodcastTab.Subscriptions to stringResource(
+                        if (state.supportsCreatedPodcasts) R.string.podcast_my_podcasts else R.string.podcast_my_subscriptions,
                     ),
-                    selected = state.selectedTab,
-                    onSelected = viewModel::selectTab,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+                ),
+                selected = state.selectedTab,
+                onSelected = viewModel::selectTab,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = IosCardGroupSpacing),
+            )
         }
 
         if (state.selectedTab == PodcastTab.Discover) {
@@ -236,6 +228,11 @@ fun PodcastScreen(
     }
 }
 
+private fun PodcastUiState.isLoadingTab(tab: PodcastTab): Boolean = when (tab) {
+    PodcastTab.Discover -> isLoading
+    PodcastTab.Subscriptions -> isSubscriptionsLoading || isCreatedPodcastsLoading
+}
+
 private fun LazyListScope.personalPodcastItems(
     state: PodcastUiState,
     viewModel: PodcastViewModel,
@@ -277,8 +274,8 @@ private fun LazyListScope.personalPodcastItems(
 }
 
 private fun LazyListScope.podcastRows(podcasts: List<Podcast>, navigator: MeiNavigator) {
-    groupedLazyItems(
-        items = podcasts,
+    framedMediaItems(
+        entries = podcasts,
         key = { "personal-podcast:${it.providerId}:${it.id}" },
         contentType = "personal-podcast",
         horizontalPadding = 16.dp,
@@ -286,16 +283,11 @@ private fun LazyListScope.podcastRows(podcasts: List<Podcast>, navigator: MeiNav
         GlasmioListRow(
             title = podcast.name,
             subtitle = podcast.personalPodcastSubtitle(),
-            detail = stringResource(R.string.podcast_program_count, podcast.programCount),
-            showTopSeparator = index > 0,
-            leading = {
-                AsyncImage(
-                    model = podcast.picUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(44.dp).clip(ContinuousRoundedRectangle(10.dp)),
-                )
+            trailing = {
+                GlasmioListRowText(stringResource(R.string.podcast_program_count, podcast.programCount), secondary = true)
             },
+            showTopSeparator = index > 0,
+            leading = { FramedMediaArtwork(podcast.picUrl) },
             showDisclosure = true,
             onClick = { podcast.navigateToPodcastDetail(navigator) },
         )
@@ -360,7 +352,7 @@ private fun PodcastSection(
     onClick: (Podcast) -> Unit,
 ) {
     val colors = LocalGlassColors.current
-    val isLandscape = rememberDeviceInfo().isLandscape
+    val isLandscape = rememberDeviceInfo().usesWideLayout
     val cardSize = homePlaylistCardSize(isLandscape)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
@@ -549,12 +541,9 @@ fun PodcastDetailScreen(
         onRefresh = { selection.finish(); refreshDetail() },
         showSubscriptionAction = showSubscription,
     )
-    fun play(trackId: String? = null, shuffle: Boolean = false) {
-        val playable = detail?.programs.orEmpty().filter { it.mainSongId != null }
-        val items = playable.map { it.toMediaMetadata().toMediaItem().let { song -> song.mediaId to song } }
-        if (items.isEmpty()) return
-        val index = if (shuffle) items.indices.random() else playable.indexOfFirst { it.mainSongId == trackId }.coerceAtLeast(0)
-        playerConnection?.playQueue(ListQueue(queueId, detail?.podcast?.name.orEmpty(), items, index), shuffle = shuffle)
+    fun play(programId: String? = null, shuffle: Boolean? = null) {
+        val queue = viewModel.playbackQueue(id, queueId, displayedPrograms, programId, query.isNotBlank()) ?: return
+        playerConnection?.playQueue(queue, shuffle = shuffle, randomStart = programId == null)
     }
     com.ljyh.mei.ui.screen.playlist.SongListDetailScreen(
         useCoverBackground = true,
@@ -582,11 +571,7 @@ fun PodcastDetailScreen(
         onTrackClick = { track, index ->
             if (displayedPrograms.getOrNull(index)?.mainTrackRef != null) {
                 if (selection.active) selection.toggle(track.mediaId)
-                else {
-                    val items = displayedPrograms.filter { it.mainTrackRef != null }.map { it.toMediaMetadata().toMediaItem().let { song -> song.mediaId to song } }
-                    val start = items.indexOfFirst { it.first == track.mediaId }.coerceAtLeast(0)
-                    playerConnection?.playQueue(ListQueue(queueId, detail?.podcast?.name.orEmpty(), items, start))
-                }
+                else play(displayedPrograms[index].id)
             }
         },
         onTrackMore = { track, anchor ->

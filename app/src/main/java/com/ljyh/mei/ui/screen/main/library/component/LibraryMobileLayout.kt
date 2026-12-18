@@ -6,7 +6,6 @@ import com.ljyh.mei.ui.component.item.rememberTrackMenuAnchorState
 import com.ljyh.mei.ui.component.item.trackPressViewport
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalEdgeToEdge
 import io.github.neoruaa.glasmio.scaffold.glasmioHorizontalContentPadding
-import com.ljyh.mei.ui.component.playlist.songListDividerColor
 import io.github.neoruaa.glasmio.scaffold.rememberGlasmioHeaderScrollEdgeState
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInWindow
@@ -38,7 +37,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -73,6 +71,9 @@ import com.kyant.capsule.ContinuousRoundedRectangle
 import com.ljyh.mei.ui.component.utils.rememberDeviceInfo
 import com.ljyh.mei.utils.TimeUtils.formatDuration
 import com.ljyh.mei.ui.component.item.LandscapeMediaRow
+import com.ljyh.mei.ui.component.home.LikedPlaylistArtwork
+import com.ljyh.mei.constants.LibraryPlaylistArtworkSize
+import com.ljyh.mei.ui.component.playlist.PlayingImageView
 import com.ljyh.mei.R
 import com.ljyh.mei.constants.PodcastsEnabledKey
 import com.ljyh.mei.data.model.toMediaMetadata
@@ -114,10 +115,12 @@ import com.ljyh.mei.ui.screen.main.library.LibraryCollectionState
 import com.ljyh.mei.ui.screen.main.library.LibraryPlaylistFilter
 import com.ljyh.mei.ui.screen.cloud.CloudMusicViewModel
 import com.ljyh.mei.ui.screen.cloud.CloudMusicUiState
-import com.ljyh.mei.ui.screen.cloud.cloudPlaybackQueue
+import com.ljyh.mei.ui.screen.cloud.matchesCloudQuery
 import com.ljyh.mei.ui.screen.cloud.CloudMusicPaginationFooter
 import com.ljyh.mei.ui.screen.history.HistoryViewModel
 import com.ljyh.mei.ui.screen.history.HistoryUiState
+import com.ljyh.mei.ui.component.item.FramedMediaArtwork
+import com.ljyh.mei.ui.component.item.framedMediaItems
 import com.ljyh.mei.ui.screen.playlist.component.StandaloneTrackActionOverlay
 import com.ljyh.mei.ui.screen.podcast.PodcastViewModel
 import com.ljyh.mei.ui.screen.podcast.PodcastUiState
@@ -224,7 +227,7 @@ fun LibraryMobileLayout(
     mergeAlbumPodcasts: Boolean = false,
     sourceAction: (@Composable () -> GlasmioHeaderAction)? = null,
 ) {
-    val pages = LibraryPage.entries.filter { !mergeAlbumPodcasts || it != LibraryPage.Podcasts }
+    val pages = LibraryPage.entries.filter { it != LibraryPage.Artists && (!mergeAlbumPodcasts || it != LibraryPage.Podcasts) }
     val listState = rememberLazyListState()
     val tabPosition = remember {
         Animatable(pages.indexOf(selectedPage).coerceAtLeast(0).toFloat(), 0.001f)
@@ -244,7 +247,7 @@ fun LibraryMobileLayout(
     val navController = LocalNavController.current
     val playerConnection = LocalPlayerConnection.current
     val focusManager = LocalFocusManager.current
-    val isLandscape = rememberDeviceInfo().isLandscape
+    val isLandscape = rememberDeviceInfo().usesWideLayout
     val landscapeSongs = isLandscape && selectedPage == LibraryPage.Songs
     val catalogRows = selectedPage == LibraryPage.Songs || selectedPage == LibraryPage.Playlists
     val playerViewModel: PlayerViewModel = hiltViewModel()
@@ -299,6 +302,7 @@ fun LibraryMobileLayout(
                 startIndex = startTrackId?.let(ids::indexOf)?.coerceAtLeast(0) ?: 0,
                 playlistSource = if (isSearching) null else PlaylistQueueSource(playlistId),
             ),
+            randomStart = startTrackId == null,
         )
     }
     val visibleCreatedPlaylists = remember(createdPlaylists, query) {
@@ -448,9 +452,6 @@ fun LibraryMobileLayout(
                                         )
                                     }
                                 }
-                                item(key = "liked-top-divider") {
-                                    HorizontalDivider(modifier = Modifier.padding(horizontal = if (isLandscape) 0.dp else 4.dp), thickness = 0.5.dp, color = songListDividerColor())
-                                }
                                 items(
                                     count = likedSongs.itemCount,
                                     key = likedSongs.itemKey { "liked-${it.id}" },
@@ -533,20 +534,16 @@ fun LibraryMobileLayout(
                                     )
                                 }
                             }
-                            if (visiblePlaylists.isNotEmpty()) item(key = "playlist-top-divider") {
-                                HorizontalDivider(modifier = Modifier.padding(horizontal = if (isLandscape) 0.dp else 4.dp), thickness = 0.5.dp, color = songListDividerColor())
-                            }
                             items(visiblePlaylists, key = { "playlist-${it.id}" }, contentType = { "playlist" }) { playlist ->
-                                if (isLandscape) LandscapeMediaRow(
+                                LibraryPlaylistRow(
                                     image = playlist.cover,
                                     title = playlist.title,
-                                    artist = playlist.authorName,
-                                    detail = stringResource(R.string.playlist_song_count, playlist.count),
+                                    creator = playlist.authorName,
+                                    trackCount = playlist.count,
+                                    modifier = Modifier.padding(horizontal = if (isLandscape) 0.dp else 4.dp),
                                     onClick = { onPlaylistClick(playlist.id) },
                                     showDivider = playlist.id != visiblePlaylists.lastOrNull()?.id,
-                                    navigationArrow = true,
-                                    showPressIndication = true,
-                                ) else LibraryPlaylistRow(playlist, playlist.id != visiblePlaylists.lastOrNull()?.id) { onPlaylistClick(playlist.id) }
+                                )
                             }
                             collectionPagingFooter("playlist-pagination", playlistState, onRefreshPlaylists, onLoadMorePlaylists)
                         }
@@ -598,11 +595,11 @@ fun LibraryMobileLayout(
                             }
                         }
 
-                        LibraryPage.Downloads -> Unit
+                        LibraryPage.Artists, LibraryPage.Downloads -> Unit
 
                         LibraryPage.Cloud -> {
                             cloudState?.let { state ->
-                                libraryCloudItems(state, playerConnection, query, ownerKey = cloudViewModel) { cloudViewModel?.loadMore() }
+                                libraryCloudItems(state, playerConnection, query, cloudViewModel)
                             }
                         }
 
@@ -727,13 +724,13 @@ private fun LibrarySongRow(
     showDivider: Boolean = true,
 ) {
     LandscapeMediaRow(
-        modifier = Modifier.padding(horizontal = if (rememberDeviceInfo().isLandscape) 0.dp else 4.dp),
+        modifier = Modifier.padding(horizontal = if (rememberDeviceInfo().usesWideLayout) 0.dp else 4.dp),
         image = song.coverUrl,
         title = song.title,
         trackRef = song.trackRef,
         hasAlternateVersion = song.hasAlternateVersion,
         artist = song.artists.joinToString(" / ") { it.name },
-        detail = if (rememberDeviceInfo().isLandscape) formatDuration(song.duration) else "",
+        detail = if (rememberDeviceInfo().usesWideLayout) formatDuration(song.duration) else "",
         onClick = onClick,
         album = song.album.title,
         favorite = true,
@@ -745,17 +742,32 @@ private fun LibrarySongRow(
 }
 
 @Composable
-private fun LibraryPlaylistRow(playlist: Playlist, showDivider: Boolean, onClick: () -> Unit) {
+internal fun LibraryPlaylistRow(
+    image: String,
+    title: String,
+    creator: String,
+    trackCount: Int,
+    modifier: Modifier,
+    showDivider: Boolean,
+    onClick: () -> Unit,
+    isLikedPlaylist: Boolean = false,
+) {
     LandscapeMediaRow(
-        modifier = Modifier.padding(horizontal = if (rememberDeviceInfo().isLandscape) 0.dp else 4.dp),
-        image = playlist.cover,
-        title = playlist.title,
-        artist = playlist.authorName,
-        detail = stringResource(R.string.playlist_song_count, playlist.count),
+        modifier = modifier,
+        image = image,
+        title = title,
+        artist = creator,
+        detail = stringResource(R.string.playlist_song_count, trackCount),
         onClick = onClick,
         navigationArrow = true,
-        showPressIndication = true,
+        fullWidthTrackPress = true,
         showDivider = showDivider,
+        artworkSize = LibraryPlaylistArtworkSize,
+        artworkSpacing = 16.dp,
+        artwork = { coverModifier ->
+            if (isLikedPlaylist) LikedPlaylistArtwork(image, coverModifier)
+            else PlayingImageView(image, false, coverModifier)
+        },
     )
 }
 
@@ -823,14 +835,9 @@ internal fun LazyListScope.libraryCloudItems(
     state: CloudMusicUiState,
     playerConnection: PlayerConnection?,
     query: String,
-    ownerKey: Any? = null,
-    onLoadMore: () -> Unit,
+    viewModel: CloudMusicViewModel?,
 ) {
-    val songs = state.page?.songs.orEmpty().filterIfSearching(query) { song ->
-        song.name.containsQuery(query) ||
-            song.artist.containsQuery(query) ||
-            song.album.containsQuery(query)
-    }
+    val songs = state.page?.songs.orEmpty().filterIfSearching(query) { it.matchesCloudQuery(query) }
     val hasMore = state.page?.hasMore == true
     when {
         state.isLoading && state.page == null -> item(key = "library-cloud-loading") {
@@ -867,14 +874,14 @@ internal fun LazyListScope.libraryCloudItems(
                     )
                 },
                 onClick = if (song.trackId == null) null else ({
-                    cloudPlaybackQueue("library-cloud", "Cloud", songs, song.id)?.let { playerConnection?.playQueue(it) }
+                    viewModel?.playbackQueue("Cloud", song.id, query)?.let { playerConnection?.playQueue(it) }
                 }),
             )
         }
     }
     if (hasMore || state.isLoadingMore || state.loadMoreError != null) {
         item(key = "library-cloud-pagination") {
-            CloudMusicPaginationFooter(state, onLoadMore, ownerKey = ownerKey)
+            CloudMusicPaginationFooter(state, { viewModel?.loadMore() }, ownerKey = viewModel)
         }
     }
 }
@@ -912,26 +919,16 @@ internal fun LazyListScope.libraryHistoryItems(
             )
         }
     } else {
-        groupedLazyItems(
-            items = visibleHistory,
-            key = { it.key },
-            contentType = "history-item",
-        ) { item, index ->
+        framedMediaItems(visibleHistory, key = { it.key }, contentType = "history-item") { item, index ->
             GroupedSongRow(
                 title = item.song.title,
                 artist = item.song.artists.joinToString(" / ") { it.name },
                 trackRef = item.song.trackRef,
                 hasAlternateVersion = item.song.hasAlternateVersion,
                 detail = item.playedAt?.let { DateUtils.getRelativeTimeSpanString(it).toString() },
+                detailAsSubheadline = true,
                 showTopSeparator = index > 0,
-                leading = {
-                    AsyncImage(
-                        item.song.coverUrl,
-                        null,
-                        Modifier.size(44.dp).clip(ContinuousRoundedRectangle(10.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
-                },
+                leading = { FramedMediaArtwork(item.song.coverUrl) },
                 onClick = {
                     playerConnection?.playQueue(
                         ListQueue(

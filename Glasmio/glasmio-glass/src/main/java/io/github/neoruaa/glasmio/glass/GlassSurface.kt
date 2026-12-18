@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,7 @@ import androidx.compose.ui.util.lerp
 import io.github.neoruaa.glasmio.glass.render.Backdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.LayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.emptyBackdrop
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 import io.github.neoruaa.glasmio.glass.render.drawBackdrop
 import io.github.neoruaa.glasmio.glass.render.effects.blur
 import io.github.neoruaa.glasmio.glass.render.effects.lens
@@ -132,6 +134,10 @@ enum class GlassSurfaceStyle {
 val LocalGlassSurfaceStyle = staticCompositionLocalOf { GlassSurfaceStyle.Navigation }
 val LocalGlassSurfaceBrightness = staticCompositionLocalOf { 0f }
 
+// The standard foreground roles depend on appearance, independent of the accent.
+internal val LightGlassForegroundPalette = defaultGlassColors(isDark = false)
+internal val DarkGlassForegroundPalette = defaultGlassColors(isDark = true)
+
 /** Adapt semantic foreground roles without changing the environment used by hysteresis. */
 internal fun adaptiveGlassContentColors(
     colors: GlassColors,
@@ -140,10 +146,8 @@ internal fun adaptiveGlassContentColors(
     darkFraction: Float = if (materialDark) 1f else 0f,
 ): GlassColors {
     if (!enabled) return colors
-    val environment = defaultGlassColors(colors.isDark, colors.accent)
-    val opposite = defaultGlassColors(!colors.isDark, colors.accent)
-    val light = defaultGlassColors(false, colors.accent)
-    val dark = defaultGlassColors(true, colors.accent)
+    val light = LightGlassForegroundPalette
+    val dark = DarkGlassForegroundPalette
     val fraction = (darkFraction.takeIf { it.isFinite() } ?: if (materialDark) 1f else 0f).coerceIn(0f, 1f)
     val resolved = when (fraction) {
         0f -> light
@@ -155,11 +159,11 @@ internal fun adaptiveGlassContentColors(
         )
     }
     return colors.copy(
-        content = if (colors.content == environment.content || colors.content == opposite.content)
+        content = if (colors.content == light.content || colors.content == dark.content)
             resolved.content else colors.content,
-        secondaryContent = if (colors.secondaryContent == environment.secondaryContent || colors.secondaryContent == opposite.secondaryContent)
+        secondaryContent = if (colors.secondaryContent == light.secondaryContent || colors.secondaryContent == dark.secondaryContent)
             resolved.secondaryContent else colors.secondaryContent,
-        tertiaryContent = if (colors.tertiaryContent == environment.tertiaryContent || colors.tertiaryContent == opposite.tertiaryContent)
+        tertiaryContent = if (colors.tertiaryContent == light.tertiaryContent || colors.tertiaryContent == dark.tertiaryContent)
             resolved.tertiaryContent else colors.tertiaryContent,
     )
 }
@@ -606,7 +610,8 @@ internal fun Modifier.navigationLensSourceBackground(
                 val light = sampledPressRenderer.effect(glow.glowProgress,
                     bounds.topLeft + Offset(bounds.width * glow.position.x, bounds.height * glow.position.y),
                     bounds, density, isDark, null, false, glow.dissipationProgress,
-                    boundsHighlight = sample.boundsHighlight, roundBounds = sample.roundBounds)
+                    boundsHighlight = sample.boundsHighlight, roundBounds = sample.roundBounds,
+                    washCapsule = sample.washCapsule?.let { it.copy(bounds = it.bounds.translate(Offset(padding, padding))) })
                 renderEffect = renderEffect?.let {
                     RenderEffect.createChainEffect(light, it.asAndroidRenderEffect()).asComposeRenderEffect()
                 } ?: light.asComposeRenderEffect()
@@ -783,11 +788,11 @@ internal fun Modifier.navigationGlassBackgroundResolved(
             outline is Capsule || outline is RoundedRectangularShape || outline is CornerBasedShape || outline === RectangleShape -> true
             else -> false
         }
-        val minDimension = (outline as? NavigationGlassUnionShape)?.minimumDimension ?: size.minDimension
+        val minDimension = outline.navigationOpticalDimension ?: size.minDimension
         if (eligible) navigationGlassCaptureScale(minDimension / density.density) else 1f
     }
     val sampledPressRenderer = if (isRuntimeShaderSupported() && Build.VERSION.SDK_INT < 36 && sampledPressHighlight != null) PressHighlightRenderer() else null
-    // Only the shared bottom base opts in: it has no child content before its press overlay.
+    // Shared material hosts can fold the glow into their contour before drawing the icons.
     val canFusePressOverlay = fusePressOverlayIntoCompletion && Build.VERSION.SDK_INT >= 36 &&
         sampledPressHighlight != null && pressOverlay != null && nativeRecipe != null &&
         !appearance.reduceTransparency && surfaceOverlay == null && backgroundOverlay == null
@@ -828,8 +833,8 @@ internal fun Modifier.navigationGlassBackgroundResolved(
                 val surfaceShape = shape()
                 val outlineShape = surfaceShape as? NavigationGlassOutlineShape
                 val extent = outlineShape?.bodyDimension(size, this)
-                    ?: (surfaceShape as? NavigationGlassUnionShape)?.let {
-                        it.minimumDimension / (storage?.sourceDensity?.density ?: density)
+                    ?: surfaceShape.navigationOpticalDimension?.let {
+                        it / (storage?.sourceDensity?.density ?: density)
                     }
                     ?: (size.minDimension / density)
                 val geometry = if (cachedGeometry == null || geometryExtent != extent) {
@@ -936,6 +941,10 @@ internal fun Modifier.navigationGlassBackgroundResolved(
                             material == NavigationGlassMaterial.Clear, press.dissipationProgress,
                             boundsHighlight = source.boundsHighlight,
                             roundBounds = source.roundBounds,
+                            washCapsule = source.washCapsule?.let { capsule ->
+                                val bounds = capsule.bounds
+                                capsule.copy(bounds = Rect(bounds.topLeft * outputScale + outputOrigin, bounds.size * outputScale))
+                            },
                         )
                         renderEffect = renderEffect?.let {
                             RenderEffect.createChainEffect(light, it.asAndroidRenderEffect()).asComposeRenderEffect()
@@ -1106,6 +1115,15 @@ fun GlassSurface(
         )
     } else null
     val sharesContactSurface = contactMember?.sharesSurface == true
+    val sharedLensBackdrop = LocalBottomControlContact.current?.materialBackdrop.takeIf { sharesContactSurface }
+    val parentLensBackdrop = LocalControlLensBackdrop.current
+    val lensSource = remember(parentLensBackdrop, colors.groupedBackground) {
+        ControlLensSurfaceSource(parentLensBackdrop, colors.groupedBackground)
+    }
+    val lensRecording = exportedBackdrop ?: if (lensSource.inUse && !sharesContactSurface && !sharesToolbarSurface) {
+        rememberLayerBackdrop()
+    } else null
+    SideEffect { lensSource.recording = sharedLensBackdrop ?: lensRecording }
     val inheritedLuminance = LocalBackdropLuminance.current.takeIf { sharesToolbarSurface || sharesContactSurface }
     val materialContext = rememberGlassMaterialContext(sampleBackdrop,
         inheritLuminance = sharesToolbarSurface || sharesContactSurface)
@@ -1218,7 +1236,7 @@ fun GlassSurface(
     val glassModifier = if (sharesToolbarSurface) {
         Modifier.graphicsLayer { toolbarMember?.applyPressTransform(this) }
     } else if (sharesContactSurface) {
-        Modifier.graphicsLayer(dragScaleLayerBlock).clip(shape)
+        Modifier.graphicsLayer(dragScaleLayerBlock).clip(SkiaConvexShape(shape))
     } else if (morphing && morphGlassModifier != null) {
         morphGlassModifier
     } else {
@@ -1237,7 +1255,7 @@ fun GlassSurface(
             refractionHeight,
             refractionAmount,
             opticalHighlightBoost,
-            exportedBackdrop,
+            lensRecording,
             material,
             frostRadius,
             preserveBackdropColors,
@@ -1270,7 +1288,7 @@ fun GlassSurface(
                 sampleBackdrop = sampleBackdrop,
                 layerBlock = dragScaleLayerBlock,
                 appearance = appearance,
-                exportedBackdrop = exportedBackdrop,
+                exportedBackdrop = lensRecording,
                 refractionHeight = refractionHeight,
                 refractionAmount = refractionAmount,
                 opticalHighlightBoost = opticalHighlightBoost,
@@ -1331,6 +1349,7 @@ fun GlassSurface(
         materialEffect = sourceMaterialEffect,
         usesShadowLift = navigationMaterial && !preserveBackdropColors,
         usesInnerShadows = innerShadows != null && !appearance.reduceTransparency,
+        ownsSurface = !sharesContactSurface,
         sourceNativeMaterial = remember(nativeSourceRecipe) { nativeSourceRecipe?.let(::GlassMaterialSource) },
     )
     val externalHighlightModifier = remember(interactiveHighlight) {
@@ -1406,6 +1425,7 @@ fun GlassSurface(
                     LocalIosToolbarActionGroup provides null,
                     LocalToolbarActionSeparation provides null,
                     LocalBottomControlContact provides null,
+                    LocalControlLensBackdrop provides lensSource,
                 ) {
                     if (accentDetailAction) {
                         Box(
@@ -1438,9 +1458,14 @@ fun GlassSurface(
             } else drawContent()
         }
     } else Modifier
-    val measuredModifier = if (navigationFlexSize != null) modifier.onSizeChanged {
-        navigationFlexSize.value = Size(it.width.toFloat(), it.height.toFloat())
+    val lensParentModifier = if (lensSource.inUse) {
+        modifier.modifierLocalConsumer {
+            lensSource.paintedParent = ModifierLocalControlLensBackground.current?.takeIf { it.container === parentLensBackdrop }
+        }
     } else modifier
+    val measuredModifier = if (navigationFlexSize != null) lensParentModifier.onSizeChanged {
+        navigationFlexSize.value = Size(it.width.toFloat(), it.height.toFloat())
+    } else lensParentModifier
     if (toolbarMember == null && contactMember == null) {
         drawSurface(measuredModifier.then(anchorGeometry).then(glassModifier))
     } else {

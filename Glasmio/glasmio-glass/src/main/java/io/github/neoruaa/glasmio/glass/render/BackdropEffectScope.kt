@@ -47,6 +47,7 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
     open val supportsTwoRateNativeOpticalStage: Boolean get() = false
     internal open val supportsNativeControlLensConsumerSharing: Boolean get() = false
     internal open val supportsNativeControlLensPlaneStages: Boolean get() = false
+    internal open val outputInset: Int get() = 0
     // Keep this getter unmangled for renderer subclasses in consuming modules.
     open val supportsNativeGlassHardwareLinearSampling: Boolean get() = false
 
@@ -83,11 +84,16 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
     }
 
     private val runtimeShaderCache = RuntimeShaderCacheImpl()
+    internal val runtimeShaderRevision: Int get() = runtimeShaderCache.revision
     private val resources = mutableMapOf<String, Any>()
 
     @Suppress("UNCHECKED_CAST")
     internal fun <T : Any> cachedResource(key: String, create: () -> T): T =
         resources.getOrPut(key, create) as T
+
+    internal fun removeCachedResource(key: String) {
+        resources.remove(key)
+    }
 
     override fun obtainRuntimeShader(key: String, string: String): RuntimeShader {
         return runtimeShaderCache.obtainRuntimeShader(key, string)

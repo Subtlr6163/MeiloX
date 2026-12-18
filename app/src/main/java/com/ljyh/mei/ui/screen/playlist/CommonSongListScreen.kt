@@ -101,6 +101,7 @@ data class SongListDetailData(
     val tracks: List<MediaMetadata> = emptyList(),
     val playCount: Long? = null,
     val isSubscribed: Boolean = false,
+    val isLikedPlaylist: Boolean = false,
 )
 
 @dagger.hilt.android.lifecycle.HiltViewModel
@@ -167,7 +168,7 @@ fun SongListDetailScreen(
     var detailMenuOpen by remember { mutableStateOf(false) }
     val detailMenuAnchor = rememberGlasmioMenuAnchorState()
     val device = rememberDeviceInfo()
-    val adaptiveLandscape = device.isLandscape && landscapeLayout != SongListLandscapeLayout.Stacked
+    val adaptiveLandscape = device.usesWideLayout && landscapeLayout != SongListLandscapeLayout.Stacked
     val horizontalHeader = adaptiveLandscape && landscapeLayout == SongListLandscapeLayout.AlbumHeader
     val bottomPadding =
         LocalPlayerAwareWindowInsets.current.asPaddingValues().calculateBottomPadding()
@@ -216,13 +217,14 @@ fun SongListDetailScreen(
             val hero: @Composable (Modifier) -> Unit = { titleModifier ->
                 val headerContent: @Composable () -> Unit = {
                     PlaylistHeader(
-                        modifier = Modifier.padding(horizontal = if (!device.isLandscape && usePlaylistTrackStyle) 4.dp else 0.dp),
+                        modifier = Modifier.padding(horizontal = if (!device.usesWideLayout && usePlaylistTrackStyle) 4.dp else 0.dp),
                         title = uiData.title,
                         titleModifier = titleModifier,
                         copyTitle = copyTitle,
                         metadata = headerMetadata,
                         cover = uiData.cover,
                         coverList = uiData.coverList,
+                        isLikedPlaylist = uiData.isLikedPlaylist,
                         creator = uiData.creatorName,
                         onPlayAll = onPlayAll,
                         onShufflePlay = onShufflePlay,
@@ -240,9 +242,9 @@ fun SongListDetailScreen(
                         horizontal = horizontalHeader,
                         isLoading = isLoading,
                         allowActionScroll = adaptiveLandscape,
-                        topPadding = if (!device.isLandscape) 12.dp else if (adaptiveLandscape && landscapeLayout == SongListLandscapeLayout.Split) 0.dp else 16.dp,
-                        portrait = !device.isLandscape,
-                        playlistPortrait = usePlaylistPortraitHeader && !device.isLandscape,
+                        topPadding = if (!device.usesWideLayout) 12.dp else if (adaptiveLandscape && landscapeLayout == SongListLandscapeLayout.Split) 0.dp else 16.dp,
+                        portrait = !device.usesWideLayout,
+                        playlistPortrait = usePlaylistPortraitHeader && !device.usesWideLayout,
                     )
                 }
                 if (isLoading) {
@@ -264,11 +266,12 @@ fun SongListDetailScreen(
                 bottomPadding = if (selectionMode) 84.dp else bottomPadding,
                 horizontalContentPadding =
                     if (horizontalHeader) 32.dp
-                    else if (usePlaylistTrackStyle) { if (device.isLandscape) DetailPageHorizontalPadding else 20.dp } else 16.dp,
+                    else if (usePlaylistTrackStyle) { if (device.usesWideLayout) DetailPageHorizontalPadding else 20.dp } else 16.dp,
                 splitHeader = adaptiveLandscape && landscapeLayout == SongListLandscapeLayout.Split,
                 heroTitleBelowCover = !horizontalHeader,
                 hero = hero,
                 onNavigateBack = if (selectionMode) onSelectionDone else onBack,
+                backHistoryEnabled = !selectionMode,
                 actionSearch = actionSearch,
                 actions = {
                     val searchAction =
@@ -323,7 +326,7 @@ fun SongListDetailScreen(
                     playlistTrackItems(
                         pagingItems = pagingItems,
                         staticTracks = uiData.tracks,
-                        isTablet = device.isTablet && device.isLandscape,
+                        isTablet = device.usesTabletLayout,
                         showTableHeader = playlistTrackTableHeader,
                         onTrackClick = onTrackClick,
                         selectionMode = selectionMode,
@@ -355,7 +358,7 @@ fun SongListDetailScreen(
                     ) {
                         ShimmerHost {
                             TrackItemShimmer(
-                                isTablet = device.isTablet && device.isLandscape,
+                                isTablet = device.usesTabletLayout,
                                 flatDetailStyle = usePlaylistTrackStyle,
                                 showArtwork = showTrackArtwork,
                                 showDuration = adaptiveLandscape &&
@@ -429,6 +432,7 @@ internal fun SongListDetailPage(
     hero: (@Composable (Modifier) -> Unit)?,
     onNavigateBack: () -> Unit,
     heroTitleBelowCover: Boolean = true,
+    backHistoryEnabled: Boolean = true,
     actionSearch: GlasmioHeaderSearchState? = null,
     actions: @Composable () -> List<GlasmioHeaderAction>,
     content: LazyListScope.() -> Unit,
@@ -456,6 +460,7 @@ internal fun SongListDetailPage(
             collapseProgressProvider = titleProgressProvider,
             verticalArrangement = Arrangement.spacedBy(0.dp),
             onNavigateBack = onNavigateBack,
+            backHistoryEnabled = backHistoryEnabled,
             actionSearch = actionSearch,
             actions = actions,
         ) {
@@ -483,6 +488,7 @@ internal fun SongListDetailPage(
         backgroundBrush = backgroundBrush,
         bottomPadding = bottomPadding,
         onNavigateBack = onNavigateBack,
+        backHistoryEnabled = backHistoryEnabled,
         actionSearch = actionSearch,
         actions = actions,
         topBarBlurProgress = topBarBlurProgress,

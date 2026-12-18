@@ -34,6 +34,7 @@ import com.ljyh.mei.ui.screen.main.library.LibraryScreen
 import com.ljyh.mei.ui.screen.playlist.EveryDay
 import com.ljyh.mei.ui.screen.search.SearchResultScreen
 import com.ljyh.mei.ui.screen.setting.AppearanceSettings
+import com.ljyh.mei.ui.screen.setting.LiquidGlassSettings
 import com.ljyh.mei.ui.screen.artist.ArtistInfoScreen
 import com.ljyh.mei.ui.screen.main.findmusic.FindMusicScreen
 import com.ljyh.mei.ui.screen.setting.ContentsSetting
@@ -91,11 +92,19 @@ fun NavGraphBuilder.navigationBuilder(
     }
 
     composable(
-        route = "${Screen.LibraryCategory.route}/{page}",
-        arguments = listOf(navArgument("page") { type = NavType.StringType }),
+        route = "${Screen.LibraryCategory.route}/{page}?filter={filter}&providerId={providerId}",
+        arguments = listOf(
+            navArgument("page") { type = NavType.StringType },
+            navArgument("filter") { type = NavType.StringType; nullable = true; defaultValue = null },
+            navArgument("providerId") { type = NavType.StringType; nullable = true; defaultValue = null },
+        ),
     ) { entry ->
         LibraryPage.entries.firstOrNull { it.name == entry.arguments?.getString("page") }?.let {
-            LibraryScreen(category = it)
+            LibraryScreen(
+                category = it,
+                openCreatedPlaylists = entry.arguments?.getString("filter") == "created",
+                initialProviderId = entry.arguments?.getString("providerId"),
+            )
         }
     }
 
@@ -225,11 +234,14 @@ fun NavGraphBuilder.navigationBuilder(
     }
 
     composable(Screen.Setting.route) {
-        SettingScreen(scrollBehavior)
+        SettingScreen()
     }
 
     composable(Screen.AppearanceSettings.route) {
-        AppearanceSettings(scrollBehavior)
+        AppearanceSettings()
+    }
+    composable(Screen.LiquidGlassSettings.route) {
+        LiquidGlassSettings()
     }
 
     composable(Screen.GeneralSettings.route) {
@@ -245,17 +257,17 @@ fun NavGraphBuilder.navigationBuilder(
     }
 
     composable(Screen.ContentSettings.route) {
-        ContentsSetting(scrollBehavior)
+        ContentsSetting()
     }
     composable(Screen.PlaySettings.route){
-        PlaySetting(scrollBehavior)
+        PlaySetting()
     }
     composable(Screen.EqualizerSettings.route) {
         EqualizerSettings()
     }
 
     composable(Screen.DownloadSettings.route) {
-        DownloadSetting(scrollBehavior)
+        DownloadSetting()
     }
 
     composable(Screen.StorageManagement.route) {
@@ -307,7 +319,7 @@ fun NavGraphBuilder.navigationBuilder(
     }
 
     composable(Screen.DownloadManage.route) {
-        DownloadManageScreen(scrollBehavior)
+        DownloadManageScreen()
     }
 
     composable(Screen.LocalMusic.route) {
@@ -479,7 +491,14 @@ fun navigationEntry(
         path.startsWith("${Screen.LibraryCategory.route}/") -> {
             LibraryPage.entries.firstOrNull {
                 it.name == path.substringAfter("${Screen.LibraryCategory.route}/")
-            }?.let { LibraryScreen(category = it) }
+            }?.let {
+                val arguments = android.net.Uri.parse("meilox://feature/$route")
+                LibraryScreen(
+                    category = it,
+                    openCreatedPlaylists = arguments.getQueryParameter("filter") == "created",
+                    initialProviderId = arguments.getQueryParameter("providerId"),
+                )
+            }
         }
         path == Screen.FindMusic.route -> FindMusicScreen(isNavigationTab = isNavigationTab, providerId = sourceFeatureRouteProvider(route))
         path.startsWith("${Screen.PlaylistCategory.route}/") -> {
@@ -518,15 +537,16 @@ fun navigationEntry(
         }
         path == Screen.ListeningStats.route -> ListeningStatsScreen()
         path == Screen.Test.route -> Test()
-        path == Screen.Setting.route -> SettingScreen(scrollBehavior)
-        path == Screen.AppearanceSettings.route -> AppearanceSettings(scrollBehavior)
+        path == Screen.Setting.route -> SettingScreen()
+        path == Screen.AppearanceSettings.route -> AppearanceSettings()
+        path == Screen.LiquidGlassSettings.route -> LiquidGlassSettings()
         path == Screen.GeneralSettings.route -> GeneralSettings()
         path == Screen.LocalMcpSettings.route -> LocalMcpSettings()
         path == Screen.LyricsSettings.route -> LyricsSettings()
-        path == Screen.ContentSettings.route -> ContentsSetting(scrollBehavior)
-        path == Screen.PlaySettings.route -> PlaySetting(scrollBehavior)
+        path == Screen.ContentSettings.route -> ContentsSetting()
+        path == Screen.PlaySettings.route -> PlaySetting()
         path == Screen.EqualizerSettings.route -> EqualizerSettings()
-        path == Screen.DownloadSettings.route -> DownloadSetting(scrollBehavior)
+        path == Screen.DownloadSettings.route -> DownloadSetting()
         path == Screen.StorageManagement.route -> StorageManagementScreen()
         path == Screen.SourceManagement.route -> com.ljyh.mei.ui.screen.source.SourceManagementScreen()
         path == Screen.SourceMarket.route -> com.ljyh.mei.ui.screen.source.SourceManagementScreen(market = true)
@@ -558,10 +578,7 @@ fun navigationEntry(
             val ref = TrackRefCodec.decode(android.net.Uri.decode(path.substringAfter("${Screen.SourcePlaylistPicker.route}/")))
             if (ref != null) SourcePlaylistPickerScreen(ref) else MissingSourceContentPage()
         }
-        path == Screen.DownloadManage.route -> DownloadManageScreen(
-            scrollBehavior = scrollBehavior,
-            isNavigationTab = isNavigationTab,
-        )
+        path == Screen.DownloadManage.route -> DownloadManageScreen(isNavigationTab = isNavigationTab)
         path == Screen.LocalMusic.route -> LocalMusicScreen(scrollBehavior)
         path == Screen.EveryDay.route -> EveryDay()
         path == Screen.About.route -> AboutScreen()

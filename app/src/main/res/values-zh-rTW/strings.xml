@@ -22,8 +22,8 @@
     <string name="track_action_add_playlist">加入播放清單</string>
     <string name="track_action_download">下載</string>
     <string name="track_action_delete">刪除此歌曲</string>
-    <string name="track_action_favorite">收藏歌曲</string>
-    <string name="track_action_unfavorite">取消收藏歌曲</string>
+    <string name="track_action_favorite">收藏</string>
+    <string name="track_action_unfavorite">取消收藏</string>
     <string name="track_action_copy_name">複製歌曲名稱</string>
     <string name="track_action_copy_id">複製歌曲 ID</string>
     <string name="artist_action_copy_name">複製歌手名稱</string>
@@ -137,6 +137,7 @@
     <string name="search_details_title">搜尋詳情</string>
     <string name="search_bar_search">搜尋</string>
     <string name="navigation_back">返回</string>
+    <string name="navigation_history_page">第 %1$d 頁</string>
     <string name="clear_search_query">清除搜尋</string>
     <string name="search_submit">搜尋網易雲音樂</string>
     <string name="settings">設定</string>
@@ -204,30 +205,29 @@
     <string name="song_recognition">聽歌辨識</string>
     <string name="settings_application">應用程式</string>
     <string name="general_settings">一般</string>
-    <string name="general_appearance">外觀</string>
     <string name="general_theme">主題</string>
     <string name="general_theme_system">跟隨系統</string>
     <string name="general_theme_light">淺色</string>
     <string name="general_theme_dark">深色</string>
-    <string name="general_theme_hint">跟隨系統會根據裝置外觀自動切換淺色和深色主題。</string>
     <string name="general_startup_navigation">啟動與導覽</string>
     <string name="general_restore_last_tab">啟動時繼續上次頁面</string>
     <string name="general_restore_last_tab_description">啟動後回到最近使用的主標籤頁。</string>
     <string name="general_default_tab">預設啟動頁面</string>
-    <string name="general_clipboard">剪貼簿</string>
-    <string name="general_recognize_clipboard">辨識網易雲連結</string>
-    <string name="general_recognize_clipboard_description">啟動後讀取一次剪貼簿，發現網易雲歌曲或一起聽邀請時會先詢問是否開啟。</string>
+    <string name="general_music_links">網易雲音樂連結</string>
+    <string name="general_open_links_by_default">預設開啟連結</string>
+    <string name="general_link_settings_unavailable">無法開啟系統連結設定。</string>
+    <string name="general_recognize_clipboard">辨識剪貼簿連結</string>
+    <string name="general_recognize_clipboard_description">啟動時讀取一次剪貼簿，開啟連結前會先詢問。</string>
     <string name="general_export_music_u">複製登入工作階段</string>
     <string name="general_export_music_u_description">將目前登入帳號的 MUSIC_U 值複製到剪貼簿。</string>
-    <string name="clipboard_song_title">發現網易雲歌曲連結</string>
-    <string name="clipboard_song_message">是否在 Mei 中開啟剪貼簿裡的歌曲？</string>
+    <string name="clipboard_link_title">找到音樂連結</string>
+    <string name="clipboard_link_message">要在 MeiloX 中開啟剪貼簿中的連結嗎？</string>
     <string name="clipboard_listen_title">發現一起聽邀請</string>
     <string name="clipboard_listen_message">是否查看剪貼簿裡的一起聽邀請，並在加入前核對連結？</string>
     <string name="clipboard_ignore">忽略</string>
-    <string name="clipboard_open_song">開啟歌曲</string>
+    <string name="clipboard_open_link">開啟連結</string>
     <string name="clipboard_view_invitation">查看邀請</string>
-    <string name="clipboard_song_not_found">網易雲音樂沒有回傳這首歌曲。</string>
-    <string name="clipboard_open_failed">無法開啟剪貼簿連結：%1$s</string>
+    <string name="external_link_open_failed">無法開啟此音樂連結。</string>
     <string name="settings_extensions">擴充功能</string>
     <string name="settings_information">資訊</string>
     <string name="settings_appearance">外觀</string>
@@ -239,12 +239,10 @@
     <string name="appearance_bottom_floating_extra_spacing">底部懸浮內容額外抬高</string>
     <string name="appearance_bottom_floating_extra_spacing_value">%1$d dp</string>
     <string name="appearance_bottom_floating_extra_spacing_description">將底部導覽、搜尋列和迷你播放器向上移動。</string>
-    <string name="appearance_dynamic_theme">歌曲動態主題色</string>
-    <string name="appearance_dynamic_theme_description">根據目前歌曲封面動態更換強調色</string>
     <string name="appearance_colorful_detail_backgrounds">多彩頁面背景</string>
     <string name="appearance_colorful_detail_backgrounds_description">適用於歌單、專輯、Podcast 和藝人頁面。</string>
-    <string name="appearance_accent_color">強調色</string>
-    <string name="appearance_accent_dynamic">封面</string>
+    <string name="appearance_theme_color">主題色</string>
+    <string name="appearance_accent_dynamic">跟隨封面</string>
     <string name="appearance_accent_default">預設</string>
     <string name="appearance_accent_custom">自訂</string>
     <string name="color_picker_grid">網格</string>
@@ -276,18 +274,15 @@
     <string name="appearance_render_scale">渲染精度</string>
     <string name="appearance_beat_sensitivity">節拍靈敏度</string>
     <string name="appearance_mesh_subdivision">網格細分</string>
-    <string name="appearance_static_mode">靜態模式</string>
-    <string name="appearance_static_mode_description">過渡完成後停止動畫以節省電量。</string>
     <string name="appearance_background_animation">背景動畫</string>
-    <string name="appearance_background_animation_description">暫停或恢復流動背景渲染。</string>
+    <string name="appearance_background_follow_playback">隨播放流動</string>
+    <string name="appearance_background_always_flow">持續流動</string>
+    <string name="appearance_background_static">靜態</string>
     <string name="appearance_lyrics">歌詞字型</string>
     <string name="appearance_primary_weight">主歌詞字重</string>
     <string name="appearance_primary_size">主歌詞大小</string>
     <string name="appearance_secondary_weight">翻譯歌詞字重</string>
     <string name="appearance_secondary_size">翻譯歌詞大小</string>
-    <string name="appearance_diagnostics">診斷</string>
-    <string name="appearance_player_debug">播放器診斷</string>
-    <string name="appearance_player_debug_description">顯示額外的播放器除錯資訊。</string>
     <string name="settings_content">內容</string>
     <string name="settings_playback">播放</string>
     <string name="settings_downloads">下載</string>
@@ -472,6 +467,9 @@
     <string name="app_tab_search">搜尋</string>
     <string name="library_page_songs">歌曲</string>
     <string name="library_page_playlists">歌單</string>
+    <string name="library_page_artists">藝人</string>
+    <string name="library_followed_artists">關注歌手</string>
+    <string name="library_empty_followed_artists">暫無關注歌手</string>
     <string name="library_page_podcasts">播客</string>
     <string name="library_page_downloads">下載</string>
     <string name="library_page_cloud">雲端</string>
@@ -504,7 +502,6 @@
     <string name="lyrics_glow">焦點行發光</string>
     <string name="lyrics_lift">焦點行升起</string>
     <string name="lyrics_long_tone">長音強調</string>
-    <string name="lyrics_auto_follow">自動跟隨歌詞</string>
     <string name="search_type_song">單曲</string>
     <string name="search_type_artist">歌手</string>
     <string name="search_type_album">專輯</string>
@@ -570,6 +567,13 @@
     <string name="netease_mobile_login_activity_unavailable">請重新開啟此登入面板後再試。</string>
     <string name="netease_mobile_login_signing_in">正在登入…</string>
     <string name="netease_mobile_login_submit">登入並繼續</string>
+    <string name="netease_phone_reuse_title">確認帳號</string>
+    <string name="netease_phone_reuse_subtitle">目前手機號可能是電信商二次售賣門號，且已綁定以下帳號，請確認是否為你本人。</string>
+    <string name="netease_phone_reuse_registered_at">註冊時間：%1$s</string>
+    <string name="netease_phone_reuse_unknown_account">網易雲音樂帳號</string>
+    <string name="netease_phone_reuse_not_self_hint">如非本人帳號，請勿登入此帳號，可前往網易雲音樂官方客戶端解綁並註冊新帳號。</string>
+    <string name="netease_phone_reuse_confirm">是本人帳號，立即登入</string>
+    <string name="netease_phone_reuse_decline">非本人帳號，返回</string>
     <string name="pc_qr_login">掃碼登入網頁 / PC</string>
     <string name="pc_qr_login_select_image">從圖片識別登入二維碼</string>
     <string name="pc_qr_login_image_error">無法讀取二維碼圖片，請重新選擇圖片。</string>
@@ -591,6 +595,7 @@
     <string name="pc_qr_login_flashlight">閃光燈</string>
     <string name="pc_qr_login_invalid_qr">這不是網易雲音樂網頁或電腦客戶端的登入 QR Code</string>
     <string name="pc_qr_login_expired">QR Code 已過期，請在電腦端重新整理後再次掃描。</string>
+    <string name="pc_qr_login_verification_required">請先在官方 App 完成安全驗證，再掃描新的 QR Code。</string>
     <string name="pc_qr_login_request_failed">無法連接網易雲音樂，請檢查網路後重試。</string>
     <string name="pc_qr_login_cancel_failed">未能通知電腦端取消。本次登入沒有獲得授權，QR Code 將自動失效。</string>
     <string name="pc_qr_login_camera_error">無法啟動相機</string>
@@ -624,7 +629,7 @@
     <string name="account_playlists">歌單 · %1$d</string>
     <string name="account_track_count">%1$d 首歌曲</string>
     <string name="account_level_listens">Lv.%1$d · 累計聽歌 %2$d 首</string>
-    <string name="account_user_id">使用者 ID %1$s</string>
+    <string name="account_user_id">使用者ID %1$s</string>
     <string name="account_follows">關注</string>
     <string name="account_followers">粉絲</string>
     <string name="account_no_follows">暫無關注</string>
@@ -707,9 +712,8 @@
     <string name="content_cloud_music_description">網易雲端音樂、上傳與容量</string>
     <string name="content_history">最近播放</string>
     <string name="content_history_description">本機及帳號播放記錄</string>
-    <string name="content_tab_bar">標籤列</string>
-    <string name="content_tab_order_hint">選擇需要作為頂層液態玻璃標籤顯示的可選模組，並調整中間標籤順序。首頁始終在最前，設定始終在最後；搜尋使用獨立玻璃按鈕。</string>
-    <string name="content_tab_order">標籤順序</string>
+    <string name="content_navigation_bar">導覽列</string>
+    <string name="content_tab_order_hint">開啟開關顯示標籤，拖移右側把手調整順序。首頁固定在最前，設定位於可選標籤之後。</string>
     <string name="move_up">上移</string>
     <string name="move_down">下移</string>
     <string name="reorder_drag_handle">拖曳排序</string>
@@ -717,6 +721,10 @@
     <string name="source_order_after_original">原音源失敗後的順序</string>
     <string name="source_order_when_enabled">開啟自動切換後的順序</string>
     <string name="source_playback_permission_denied">請在音源設定中檢查網路權限後重新播放。</string>
+    <string name="source_playback_login_required">請登入%1$s後播放完整歌曲。</string>
+    <string name="source_playback_login_expired">%1$s 登入已過期，請重新登入。</string>
+    <string name="source_playback_verification_required">請先在%1$s完成帳號驗證。</string>
+    <string name="source_playback_restricted">目前的帳號無法在%1$s播放這首歌的完整版本。</string>
     <string name="source_allow_alternate_versions">無音源時播放其他版本</string>
     <string name="source_allow_alternate_versions_detail">嘗試同一歌手的現場版、不插電版或重製版。</string>
     <string name="source_playing_alternate_version">正在播放其他版本</string>
@@ -875,8 +883,9 @@
     <string name="artist_all_albums">全部專輯</string>
     <string name="artist_albums_empty">暫無專輯</string>
     <string name="lyric_selection_title">歌詞來源</string>
+    <string name="lyric_selection_track_title">歌名</string>
+    <string name="lyric_selection_track_artist">歌手</string>
     <string name="lyric_selection_close">關閉歌詞來源</string>
-    <string name="lyric_selection_best_match">最佳匹配</string>
     <string name="lyric_selection_source_netease">網易雲音樂</string>
     <string name="lyric_selection_source_qq">QQ 音樂</string>
     <string name="lyric_selection_source_am">Apple Music</string>
@@ -995,6 +1004,7 @@
     <string name="musician_podcaster">Podcast 創作者</string>
     <string name="musician_creator">內容創作者</string>
     <string name="landscape_player_not_playing">未在播放</string>
+    <string name="mini_player_restoring">正在載入</string>
     <string name="show_sidebar">顯示側邊欄</string>
     <string name="hide_sidebar">隱藏側邊欄</string>
     <!-- values-zh-rTW/appearance_options.xml -->
@@ -1002,6 +1012,7 @@
     <string name="appearance_horizontal_safe_area">左右安全區</string>
     <string name="appearance_fixed_bottom_bar">固定底部分頁列</string>
     <string name="appearance_fixed_bottom_bar_description">捲動頁面時，底部分頁列保持展開。</string>
+    <string name="appearance_merge_navigation_search">合併導覽列搜尋</string>
     <string name="appearance_liquid_glass">液態玻璃</string>
     <string name="appearance_liquid_glass_description">使用光線折射和流動玻璃效果，關閉後顯示一般毛玻璃。</string>
     <string name="appearance_glass_hdr_effects">液態玻璃 HDR 效果（實驗性）</string>
@@ -1046,7 +1057,7 @@
     <string name="album_subscription_load_failed">暫時無法取得專輯收藏狀態，點一下重試。</string>
     <string name="album_subscription_updating">正在更新…</string>
     <!-- values-zh-rTW/listening_statistics.xml -->
-    <string name="listening_account_level_summary">Lv.%1$d · 累計聽歌 %2$s 首</string>
+    <string name="listening_account_song_count">累計聽歌 %1$s 首</string>
     <string name="listening_cumulative_songs">累計聽歌</string>
     <string name="listening_song_count">%1$s 首</string>
     <string name="listening_account_total_context">此網易雲帳號的全部聽歌記錄</string>
@@ -1094,8 +1105,6 @@
     <string name="local_library_downloaded">已下載</string>
     <!-- values-zh-rTW/lyric_versions.xml -->
     <string name="lyric_version_word">逐字</string>
-    <string name="lyric_version_line">逐行</string>
-    <string name="lyric_version_ttml">TTML</string>
     <string name="lyric_version_selected">已選歌詞版本</string>
     <!-- values-zh-rTW/more_action_order.xml -->
     <string name="more_actions_order_title">編輯順序</string>
@@ -1237,6 +1246,8 @@
     <string name="source_unsupported_error">此音源不支援這項功能。</string>
     <string name="source_missing_error">此音源已停用或尚未安裝。</string>
     <string name="source_no_audio_error">沒有可播放的音訊。</string>
+    <string name="source_action_failed">操作失敗</string>
+    <string name="source_save_failed">無法儲存變更，請稍後再試。</string>
     <string name="source_ambiguous_error">請選擇相符的歌曲。</string>
     <string name="source_invalid_error">外掛格式、權限或回傳資料無效。</string>
     <string name="source_generic_error">請檢查音源設定和網路連線後再試一次。</string>
@@ -1299,6 +1310,7 @@
     <string name="widget_remove_favorite">取消收藏</string>
     <string name="widget_daily">每日推薦</string>
     <string name="widget_favorites">我喜歡的音樂</string>
+    <string name="library_liked_playlist_title">我喜歡的音樂</string>
     <string name="widget_player_description">在主畫面播放、暫停、切歌或收藏歌曲。</string>
     <string name="widget_recent_description">從最近播放的歌曲接著聽。</string>
     <string name="widget_lyrics_description">在主畫面查看目前歌曲的歌詞。</string>
